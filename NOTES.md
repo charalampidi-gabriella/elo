@@ -32,18 +32,18 @@ S = 0.5 × W + 0.5 × (games_won / total_games)
 Controls max rating change per match. Stored as internal Elo points (K=32 → max USTA delta ±0.32).
 **Decided: base K = 32**, with dynamic (per-player) decay — see "Locked decisions" below.
 
-## Tournament tab
-- 5 players (A–E), editable names and starting USTA levels
-- Starting ratings lock once the first match is logged
-- Algorithm toggle recalculates the entire match history instantly (good for comparing UTR vs No Punishment on the same data)
-- Match history shows before → after ratings per match
-- Standings sorted by current rating with delta from start
+## Workbench (match-log replay)
+- Editable roster of players with names and starting USTA levels
+- Generate a biased match log (singles / doubles / both), replayed in insertion order
+- Each match uses the ratings as they stood at that moment; regenerating or a scale/algorithm change recomputes the whole replay instantly
+- Convergence chart plots every player's rating over the replay; standings sorted by final (non-zero) rating
+- Per-player tracker shows before → after per match, net Δ, and biggest swing
 
 ## Locked decisions (chosen algorithm: non-zero-sum, per-player K)
 - **Base K = 32** — newcomer's max swing ±0.32 USTA/match.
 - **Dynamic K**: `K_eff = K / (1 + matches / H)` — newcomers move fast, veterans stabilise.
 - **H = 10** — step halves by 10 matches. Doubles as the trustworthy/veteran threshold.
-- **GRADIENT_SPAN = 100** — crossover to pure UTR at exactly a 1.0-level gap. Consequence:
+- **GRADIENT_SPAN = 200** (`= ELO_PER_USTA`) — crossover to pure UTR at exactly a 1.0-level gap. Consequence:
   a 1-level favorite (e.g. 5.0 vs 4.0) winning only 6-4 **loses** points; 6-3 or better gains.
 - **Trustworthy / veteran = 10 matches** — single shared threshold (= H).
 - **No unknown players** — everyone gets a rating at signup (sure/quiz); no 3.5 cold-start fallback in production.

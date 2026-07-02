@@ -65,9 +65,9 @@
 </header>
 
 <h2><span class="n">0</span>Scale &amp; notation</h2>
-<p>Ratings live on an internal Elo scale where one NTRP/USTA level equals 100 points:</p>
-<div class="eq">\[ R_{\text{elo}} = 100 \cdot u_{\text{usta}} \qquad\Longleftrightarrow\qquad u_{\text{usta}} = R_{\text{elo}} / 100 \]</div>
-<p>So a full level gap is \(100\) Elo and the standard 400-divisor Elo curve makes a one-level gap ≈ 64% win probability. A match is played between <span class="sym">team A</span> and <span class="sym">team B</span> (one player each in singles, two in doubles). All quantities below are written from team A's perspective; team B's are obtained by swapping.</p>
+<p>Ratings live on an internal Elo scale where one NTRP/USTA level equals 200 points (the chess-Elo convention):</p>
+<div class="eq">\[ R_{\text{elo}} = 200 \cdot u_{\text{usta}} \qquad\Longleftrightarrow\qquad u_{\text{usta}} = R_{\text{elo}} / 200 \]</div>
+<p>So a full level gap is \(200\) Elo and the 800-divisor Elo curve makes a one-level gap ≈ 64% win probability. A match is played between <span class="sym">team A</span> and <span class="sym">team B</span> (one player each in singles, two in doubles). All quantities below are written from team A's perspective; team B's are obtained by swapping.</p>
 
 <table>
   <tr><th>Symbol</th><th>Meaning</th></tr>
@@ -86,7 +86,7 @@
 
 <h2><span class="n">2</span>Expected score</h2>
 <p>The standard logistic Elo curve on the team ratings:</p>
-<div class="eq">\[ E_A = \frac{1}{1 + 10^{\,(R_B - R_A)/400}}, \qquad E_B = 1 - E_A \]</div>
+<div class="eq">\[ E_A = \frac{1}{1 + 10^{\,(R_B - R_A)/800}}, \qquad E_B = 1 - E_A \]</div>
 
 <h2><span class="n">3</span>Actual score — the gradient blend</h2>
 <p>The actual score \(S_A\) is the heart of the algorithm. It interpolates between two philosophies based on how far apart the teams are.</p>
@@ -105,7 +105,7 @@
 <div class="eq">\[ S^{\text{NP}} = \tfrac{1}{2}\,\omega + \tfrac{1}{2}\,\mu \]</div>
 
 <h3>3.4 Gradient weight</h3>
-<p>How much to trust margin over result, as a function of the rating gap. With span \(\Delta = 100\) Elo (one level):</p>
+<p>How much to trust margin over result, as a function of the rating gap. With span \(\Delta = 200\) Elo (one level):</p>
 <div class="eq">\[ w = \operatorname{clamp}\!\left(\frac{|R_A - R_B|}{\Delta},\, 0,\, 1\right) \]</div>
 <p>Equal teams give \(w = 0\); a gap of one full level or more gives \(w = 1\).</p>
 
@@ -128,9 +128,10 @@
 <p>A player's step shrinks as they accumulate matches, so newcomers move fast and established players stabilise. Let \(m_i\) be player \(i\)'s total matches played (prior history plus matches so far), with base step \(K_0\) and half-life \(H\):</p>
 <div class="eq">\[ \varphi_i = \max\!\left(0,\; 1 - \frac{m_i}{2H}\right) \qquad\text{(calibration fade)} \]</div>
 <div class="eq">\[ n_i = m_i - \tfrac{H}{2}\,\varphi_i \qquad\text{(calibrated effective experience)} \]</div>
-<div class="eq">\[ K_i = \frac{K_0}{1 + n_i / H} \]</div>
+<div class="eq">\[ K_i = \frac{K_{\text{SCALE}}\,K_0}{1 + n_i / H}, \qquad K_{\text{SCALE}} = \frac{\text{ELO\_PER\_USTA}}{100} = 2 \]</div>
+<div class="note">\(K_{\text{SCALE}}\) rescales the step with the Elo scale (200 points per level), so the per-match movement measured in <em>USTA</em> terms is identical to the 100-per-level convention — the base step is \(K_{\text{SCALE}}K_0 = 64\) Elo \(= 0.32\) USTA.</div>
 <p>The \(-\tfrac{H}{2}\varphi_i\) term is a <strong>calibration boost</strong>: a brand-new player \((m_i = 0)\) gets \(n_i = -\tfrac{H}{2}\), so</p>
-<div class="eq">\[ K_i\big|_{m_i = 0} = \frac{K_0}{1 - \tfrac{1}{2}} = 2K_0 \]</div>
+<div class="eq">\[ K_i\big|_{m_i = 0} = \frac{K_{\text{SCALE}}K_0}{1 - \tfrac{1}{2}} = 2K_{\text{SCALE}}K_0 = 128 \]</div>
 <p>— double the base step on their first match — easing back to the plain decay curve by \(m_i = 2H\) matches. This produces <em>bigger movement in the beginning</em> while a rating is still being established.</p>
 
 <h2><span class="n">6</span>Properties</h2>
@@ -144,10 +145,10 @@
 
 <div class="example">
   <h4>A · Even match, normal scoreline</h4>
-  <p class="muted">Equal teams \(R_A = R_B = 500\) (USTA 5.0). A wins \(6\text{-}3,\,6\text{-}4\).</p>
+  <p class="muted">Equal teams \(R_A = R_B = 1000\) (USTA 5.0). A wins \(6\text{-}3,\,6\text{-}4\).</p>
   <p class="res">\(g_A=12,\ g_B=7 \Rightarrow \mu = 0.632\). Sets \(2\text{-}0 \Rightarrow \omega = 1\). \(w=0\).<br>
   \(S^{\text{NP}} = 0.5(1) + 0.5(0.632) = 0.816\), \(S_A = 0.816\), \(E_A = 0.5\).<br>
-  \(\delta = +0.316\) → with \(K_i = 32\): <span class="pos">\(\Delta R_A = +10.1\) Elo \(\approx +0.10\) USTA</span>.</p>
+  \(\delta = +0.316\) → with base step \(K_i = K_{\text{SCALE}}K_0 = 64\): <span class="pos">\(\Delta R_A = +20.2\) Elo \(\approx +0.10\) USTA</span>.</p>
 </div>
 
 <div class="example">
@@ -160,9 +161,9 @@
 
 <div class="example">
   <h4>C · Lopsided match — the result fades out</h4>
-  <p class="muted">\(R_A = 500\) (5.0) vs \(R_B = 370\) (3.7); gap \(130\) Elo \(\Rightarrow w = 1\). A wins \(6\text{-}1,\,7\text{-}6\).</p>
+  <p class="muted">\(R_A = 1000\) (5.0) vs \(R_B = 740\) (3.7); gap \(260\) Elo \(\Rightarrow w = 1\). A wins \(6\text{-}1,\,7\text{-}6\).</p>
   <p class="res">\(g_A=13,\ g_B=7 \Rightarrow \mu = 0.65\). \(S_A = \mu = 0.65\) (pure margin).<br>
-  \(E_A = \big(1 + 10^{-130/400}\big)^{-1} = 0.679\).<br>
+  \(E_A = \big(1 + 10^{-260/800}\big)^{-1} = 0.679\).<br>
   \(\delta = 0.65 - 0.679 = -0.029\) → <span class="neg">a slight loss despite the win</span> — the favorite was outplayed relative to expectation.</p>
 </div>
 
@@ -170,19 +171,20 @@
 <table>
   <tr><th>Symbol</th><th>Name</th><th>Value</th></tr>
   <tr><td class="sym">\(K_0\)</td><td>base step (APP_BASE_K)</td><td>32</td></tr>
+  <tr><td class="sym">\(K_{\text{SCALE}}\)</td><td>step scale factor (ELO_PER_USTA / 100)</td><td>2</td></tr>
   <tr><td class="sym">\(H\)</td><td>K half-life, in matches (APP_H)</td><td>10</td></tr>
-  <tr><td class="sym">\(\Delta\)</td><td>gradient span (GRADIENT_SPAN)</td><td>100 Elo (1 level)</td></tr>
-  <tr><td class="sym">—</td><td>Elo per USTA level</td><td>100</td></tr>
-  <tr><td class="sym">—</td><td>Elo divisor (expected score)</td><td>400</td></tr>
+  <tr><td class="sym">\(\Delta\)</td><td>gradient span (GRADIENT_SPAN)</td><td>200 Elo (1 level)</td></tr>
+  <tr><td class="sym">—</td><td>Elo per USTA level (ELO_PER_USTA)</td><td>200</td></tr>
+  <tr><td class="sym">—</td><td>Elo divisor (expected score)</td><td>800</td></tr>
 </table>
 
 <h2><span class="n">A</span>Appendix — match generation (not part of rating)</h2>
 <p>The workbench synthesises matches for testing. These rules shape <em>who plays whom</em> and the scoreline realism; they do <strong>not</strong> affect the rating update above.</p>
 <ul>
-  <li><strong>Singles:</strong> a random player vs an opponent within \(1.5\) levels (\(150\) Elo).</li>
-  <li><strong>Doubles:</strong> a foursome spanning \(\le 1.0\) level (\(100\) Elo) total, split into balanced teams (weakest + strongest vs the middle two).</li>
+  <li><strong>Singles:</strong> a random player vs an opponent within \(1.5\) levels (\(300\) Elo).</li>
+  <li><strong>Doubles:</strong> a foursome spanning \(\le 1.0\) level (\(200\) Elo) total, split into balanced teams (weakest + strongest vs the middle two).</li>
   <li><strong>Both:</strong> each match is independently singles or doubles (50/50); a single player accrues both into one rating.</li>
-  <li>Outcomes are drawn from a steeper “true skill” curve (divisor \(30\)) so a one-level edge wins ≈ 98% of the time, with scorelines biased toward the favorite's dominance.</li>
+  <li>Outcomes are drawn from a steeper “true skill” curve (divisor \(60 = 0.3\times\)ELO_PER_USTA) so a one-level edge wins ≈ 98% of the time, with scorelines biased toward the favorite's dominance.</li>
 </ul>
 
 <footer>

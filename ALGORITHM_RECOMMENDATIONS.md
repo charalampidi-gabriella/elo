@@ -84,7 +84,7 @@ Zero-sum preserved (both sides scale equally).
 - Aggregate per player: fraction of opponents who answered *"no, would not play again"* over the last 20 matches → `q ∈ [0, 1]`.
 - Trigger investigation when **both** are true:
   1. `q > 0.4` — most opponents flag a level mismatch.
-  2. Wins are disproportionately against opponents within ±100 Elo — i.e., crushing peers, not losing to betters.
+  2. Wins are disproportionately against opponents within ±200 Elo (±1 level) — i.e., crushing peers, not losing to betters.
 - **Action — do not silently penalize.** That's the *Cobra Effect* from §2.6 (people learn the pattern and game it). Instead:
   - Bump that player's `σ` back to `150` → re-enter "calibrating." K doubles for the next ~H matches.
   - Public-facing: the green **Match-verified** badge flips back to yellow **Self-reported**.
@@ -100,7 +100,7 @@ Zero-sum preserved (both sides scale equally).
 
 **Change:**
 - Cap `w` at **0.75** instead of 1.0. A 1.3-level mismatch is no longer "pure UTR" — there's always a 25% NP floor protecting the favorite for winning.
-- Stretch `GRADIENT_SPAN` from 130 to **200** on the internal scale. Smoother slope; close peer matches still move ratings, the cliff at the mismatch end is gentler.
+- Widen `GRADIENT_SPAN` from the current **200** (`= ELO_PER_USTA`, pure UTR at a 1.0-level gap) to **~300** (1.5 levels) on the internal scale. Smoother slope; close peer matches still move ratings, the cliff at the mismatch end is gentler.
 - A/B both constants per Phase 4 of the integration plan — but ship the cap first; the cap is the one that has direct UX consequences (whether strong players accept pickup matches with weaker ones).
 
 **Psychology:** Removes the *Cobra Effect* against the §2.7 pickup wedge — if the math punishes strong players for doing the social thing, they stop doing the social thing.
@@ -176,7 +176,7 @@ Pair this with the yellow `Self-reported` badge from §2.1 — same psychologica
 | `σ_bump_recalibration` | 150 | Sandbagger re-calibration trigger |
 | `w_evidence_*` | 1.0 / 0.85 / 0.7 / 0.5 | Match-evidence weights |
 | `w_gradient_cap` | 0.75 | New cap on `w` in the gradient blend |
-| `GRADIENT_SPAN` | 200 | Up from 130 |
+| `GRADIENT_SPAN` | 300 | Up from current 200 (1.0 → 1.5-level crossover) |
 | `q_recalibration_threshold` | 0.4 | Fraction of "wouldn't play again" to trigger |
 | `d_diversity_window` | 20 | Match window for opponent-diversity count |
 | `d_diversity_target` | 10 | Distinct opponents for full K weight |
