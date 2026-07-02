@@ -1,4 +1,9 @@
-@import "tailwindcss";
+/* Disable Tailwind's automatic source detection — a stray C:\Users\gchar\package-lock.json
+   makes it root at the parent `korta` dir and scan every sibling project (images-assets,
+   korta-web, …), which throws "Can't resolve 'tailwindcss'" and OOM-crashes dev.
+   Scope scanning to this app's own source instead. */
+@import "tailwindcss" source(none);
+@source "./**/*.{ts,tsx}";
 
 :root {
   --font-mono: "IBM Plex Mono", monospace;

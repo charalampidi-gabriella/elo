@@ -119,11 +119,14 @@ function diversityFactor(recentOpps: string[]) {
 // ─── Fuzzy level labels — #2 ───────────────────────────────────────────────────
 // Internal score stays exact; humans see "3.5-high" / "3.5–4.0".
 function ustaLabel(usta: number) {
-  const base = Math.floor(usta * 2) / 2; // nearest 0.5 below
-  const frac = (usta - base) / 0.5;      // 0..1 within the half-level band
-  if (frac < 1 / 3) return `${base.toFixed(1)}-low`;
-  if (frac < 2 / 3) return `${base.toFixed(1)}`;
-  return `${base.toFixed(1)}-high`;
+  // NTRP number is the CENTRE of its sub-band, not the floor:
+  //   X.X-low ≈ X.X − 0.10,  X.X-mid = X.X,  X.X-high ≈ X.X + 0.10.
+  // Round to nearest 0.5, then carve ±0.25 around it into thirds.
+  const base = Math.round(usta * 2) / 2;
+  const delta = usta - base;
+  if (delta < -1 / 12) return `${base.toFixed(1)}-low`;
+  if (delta > 1 / 12) return `${base.toFixed(1)}-high`;
+  return `${base.toFixed(1)}`;
 }
 
 // ─── Types & helpers ─────────────────────────────────────────────────────────

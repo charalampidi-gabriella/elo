@@ -75,11 +75,12 @@ function totalGames(sets: SetScore[]) {
 const scoreLabel = (sets: SetScore[]) => sets.map(s => `${s.a}-${s.b}`).join(", ");
 
 function ustaLabel(usta: number) {
-  const base = Math.floor(usta * 2) / 2;
-  const frac = (usta - base) / 0.5;
-  if (frac < 1 / 3) return `${base.toFixed(1)}-low`;
-  if (frac < 2 / 3) return `${base.toFixed(1)}`;
-  return `${base.toFixed(1)}-high`;
+  // NTRP number is the centre of its sub-band (X.X-mid = X.X exactly).
+  const base = Math.round(usta * 2) / 2;
+  const delta = usta - base;
+  if (delta < -1 / 12) return `${base.toFixed(1)}-low`;
+  if (delta > 1 / 12) return `${base.toFixed(1)}-high`;
+  return `${base.toFixed(1)}`;
 }
 
 type StepNZ = {

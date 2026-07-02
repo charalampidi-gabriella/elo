@@ -1,14 +1,11 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
 
-// ─── COMBINED: zero-sum vs non-zero on the SAME matches ─────────────────────────
-// One match log, scored two ways:
-//   • zero-sum  → shared match K = min(K_eff); deltas cancel (Σ = 0)
-//   • non-zero  → each player moves by their OWN K_eff; deltas don't cancel (Σ ≠ 0)
-// Both replays start from the same ratings, so the graphs diverge purely because of
-// the K rule.
+// ─── COMBINED: non-zero rating workbench (singles + doubles) ─────────────────────
+// One match log replayed with the non-zero rule: each player moves by their OWN
+// K_eff, so a match's deltas don't cancel (Σ ≠ 0) — newbies and veterans converge at
+// their own pace. Supports singles (1v1) and doubles (2v2, team delta split equally).
 
 const MONO = "var(--font-mono), monospace";
 
@@ -31,13 +28,15 @@ const GRADIENT_SPAN = 100; // 1.0-level gap → pure UTR: a full level up must w
 function gradientWeight(ra: number, rb: number) {
   return Math.min(Math.max(Math.abs(ra - rb) / GRADIENT_SPAN, 0), 1);
 }
-function sGradient(gA: number, gB: number, ra: number, rb: number) {
-  const total = gA + gB;
+function sGradient(sets: SetScore[], ra: number, rb: number) {
+  const g = totalGames(sets);
+  const total = g.a + g.b;
   if (total === 0) return 0.5;
-  const utrS = gA / total;
-  const win = gA > gB ? 1 : gA < gB ? 0 : 0.5;
+  const utrS = g.a / total;                          // margin (UTR-style) — always games
+  const s = setsWon(sets);
+  const win = s.a > s.b ? 1 : s.a < s.b ? 0 : 0.5;   // NP "win" — the MATCH result (sets won)
   const np = 0.5 * win + 0.5 * utrS;
-  const w = gradientWeight(ra, rb);
+  const w = gradientWeight(ra, rb);                  // win term fades to 0 as the gap → 1 level
   return (1 - w) * np + w * utrS;
 }
 
@@ -45,61 +44,71 @@ const APP_BASE_K = 32;
 const APP_H = 10; // K half-life in matches — step halves by 10 matches; also the trustworthy/veteran threshold
 const effK = (baseK: number, n: number, H: number) => baseK / (1 + n / H);
 
-// Experience (matches played) → newbie vs veteran. Confidence (rating certainty) is
-// a separate axis that only adds a modest head-start.
-type Confidence = "sure" | "quiz";
-// Confidence only gives "sure" players a head-start on the K-decay curve, and it
-// FADES with experience — gone by ~2H matches, so once a player has real match
-// evidence it no longer matters whether they were sure or took the quiz.
-function effExp(p: { exp?: number; confidence?: Confidence } | undefined, n: number, H: number) {
+// Every player is "sure" (proof-based signup) but gets a CALIBRATION head-start: a
+// newcomer moves faster than the plain K-decay would allow, and the boost fades with
+// experience — gone by ~2H matches, once real match evidence has accumulated.
+// This is the old confidence boost flipped in sign: −H/2 effective experience at the
+// very start (≈2× K), easing to 0 by 2H matches.
+function effExp(p: { exp?: number } | undefined, n: number, H: number) {
   const matches = (p?.exp ?? 0) + n;
   const fade = Math.max(0, 1 - matches / (2 * H));
-  const boost = ((p?.confidence ?? "quiz") === "sure" ? H / 2 : 0) * fade;
-  return matches + boost;
+  const calib = (H / 2) * fade; // bigger movement in the beginning
+  return matches - calib;
 }
 
 type SetScore = { a: number; b: number };
-type Player = { id: string; name: string; usta: number; exp?: number; confidence?: Confidence };
-type Match = { id: string; a: string; b: string; sets: SetScore[] };
+type Player = { id: string; name: string; usta: number; exp?: number };
+// Teams are arrays: 1 id each = singles, 2 ids each = doubles. The replay treats both
+// uniformly — a team's rating is its members' average, and the team delta is split equally.
+type Match = { id: string; teamA: string[]; teamB: string[]; sets: SetScore[] };
+type Format = "singles" | "doubles" | "both";
+
+const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / (xs.length || 1);
 
 function totalGames(sets: SetScore[]) {
   return sets.reduce((acc, s) => ({ a: acc.a + s.a, b: acc.b + s.b }), { a: 0, b: 0 });
 }
+// Sets won by each side — drives the NP "win" term so winning the MATCH is what counts.
+function setsWon(sets: SetScore[]) {
+  return sets.reduce((acc, s) => ({
+    a: acc.a + (s.a > s.b ? 1 : 0),
+    b: acc.b + (s.b > s.a ? 1 : 0),
+  }), { a: 0, b: 0 });
+}
 const scoreLabel = (sets: SetScore[]) => sets.map(s => `${s.a}-${s.b}`).join(", ");
 function ustaLabel(usta: number) {
-  const base = Math.floor(usta * 2) / 2;
-  const frac = (usta - base) / 0.5;
-  if (frac < 1 / 3) return `${base.toFixed(1)}-low`;
-  if (frac < 2 / 3) return `${base.toFixed(1)}`;
-  return `${base.toFixed(1)}-high`;
+  // NTRP number is the centre of its sub-band (X.X-mid = X.X exactly).
+  const base = Math.round(usta * 2) / 2;
+  const delta = usta - base;
+  if (delta < -1 / 12) return `${base.toFixed(1)}-low`;
+  if (delta > 1 / 12) return `${base.toFixed(1)}-high`;
+  return `${base.toFixed(1)}`;
 }
 
-// ─── Two replays over the SAME match log ────────────────────────────────────────
-type Mode = "zero" | "nz";
+// ─── Non-zero replay over the match log ─────────────────────────────────────────
+// Each player moves by their OWN K_eff, so a match's deltas don't cancel (Σ≠0):
+// newbies and veterans converge at their own pace. Within a team the delta is split
+// equally between partners, so singles is just the team-size-1 case.
 type ReplayOut = { elo: Record<string, number>; n: Record<string, number>; timeline: Record<string, number[]> };
 
-function replayMode(players: Player[], matches: Match[], baseK: number, H: number, mode: Mode): ReplayOut {
+function replay(players: Player[], matches: Match[], baseK: number, H: number): ReplayOut {
   const elo: Record<string, number> = {};
   const n: Record<string, number> = {};
   const timeline: Record<string, number[]> = {};
   const pmap = new Map(players.map(p => [p.id, p]));
   players.forEach(p => { elo[p.id] = toElo(p.usta); n[p.id] = 0; timeline[p.id] = [elo[p.id]]; });
 
+  const kOf = (id: string) => effK(baseK, effExp(pmap.get(id), n[id] ?? 0, H), H);
+
   matches.forEach(m => {
-    const ra = elo[m.a] ?? 0, rb = elo[m.b] ?? 0;
-    const t = totalGames(m.sets);
-    const sa = sGradient(t.a, t.b, ra, rb);
+    const ra = avg(m.teamA.map(id => elo[id] ?? 0));
+    const rb = avg(m.teamB.map(id => elo[id] ?? 0));
+    const sa = sGradient(m.sets, ra, rb);
     const ea = expectedScore(ra, rb);
-    const kA = effK(baseK, effExp(pmap.get(m.a), n[m.a] ?? 0, H), H);
-    const kB = effK(baseK, effExp(pmap.get(m.b), n[m.b] ?? 0, H), H);
-    let dA: number, dB: number;
-    if (mode === "zero") {
-      const k = Math.min(kA, kB);   // shared K → zero-sum
-      dA = k * (sa - ea); dB = -k * (sa - ea);
-    } else {
-      dA = kA * (sa - ea); dB = -kB * (sa - ea); // own K → non-zero
-    }
-    elo[m.a] += dA; elo[m.b] += dB; n[m.a]++; n[m.b]++;
+    const signal = sa - ea; // >0 ⇒ team A over-performed
+    m.teamA.forEach(id => { elo[id] += kOf(id) * signal / m.teamA.length; });
+    m.teamB.forEach(id => { elo[id] -= kOf(id) * signal / m.teamB.length; });
+    [...m.teamA, ...m.teamB].forEach(id => { n[id]++; });
     players.forEach(p => timeline[p.id].push(elo[p.id]));
   });
 
@@ -196,30 +205,6 @@ function ConvergenceChart({ players, timeline, accent }: {
   );
 }
 
-function ConfidenceToggle({ value, onChange, locked }: { value: Confidence; onChange: (v: Confidence) => void; locked?: boolean }) {
-  const opts: { v: Confidence; label: string }[] = [{ v: "sure", label: "sure / proof" }, { v: "quiz", label: "took quiz" }];
-  return (
-    <div className="flex gap-1">
-      {opts.map(o => {
-        const active = value === o.v;
-        return (
-          <button key={o.v} onClick={() => !locked && onChange(o.v)} disabled={locked}
-            className="flex-1 rounded px-1.5 py-0.5 text-[9px]"
-            style={{
-              fontFamily: MONO,
-              background: active ? (o.v === "sure" ? "#1c2a14" : "#2a2410") : "#0d0d0d",
-              color: active ? (o.v === "sure" ? "#CCFF00" : "#ffaa00") : "#444",
-              border: `1px solid ${active ? (o.v === "sure" ? "#3a5a1a" : "#5a4a1a") : "#1e1e1e"}`,
-              opacity: locked && !active ? 0.4 : 1,
-            }}>
-            {o.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 // ─── Page ─────────────────────────────────────────────────────────────────────
 const INIT: Player[] = Array.from({ length: 20 }, (_, i) => {
   const veteran = i % 2 === 1;
@@ -228,7 +213,6 @@ const INIT: Player[] = Array.from({ length: 20 }, (_, i) => {
     name: `Player ${i + 1}`,
     usta: 2.5 + (i % 6) * 0.5,
     exp: veteran ? 20 + (i % 4) * 8 : 0,
-    confidence: (i % 3 === 0 ? "sure" : "quiz") as Confidence,
   };
 });
 
@@ -237,33 +221,79 @@ export default function CombinedPage() {
   const [players, setPlayers] = useState<Player[]>(INIT);
   const [matches, setMatches] = useState<Match[]>([]);
   const [genCount, setGenCount] = useState(60);
+  const [format, setFormat] = useState<Format>("singles");
+  const [trackedId, setTrackedId] = useState<string>(INIT[0].id);
 
   const locked = matches.length > 0;
+  const minPlayers = format === "singles" ? 2 : 4;
 
-  const zero = useMemo(() => replayMode(players, matches, baseK, H, "zero"), [players, matches, baseK, H]);
-  const nz = useMemo(() => replayMode(players, matches, baseK, H, "nz"), [players, matches, baseK, H]);
+  const nz = useMemo(() => replay(players, matches, baseK, H), [players, matches, baseK, H]);
 
   const startTotal = useMemo(() => players.reduce((s, p) => s + toElo(p.usta), 0), [players]);
-  const zeroDrift = (Object.values(zero.elo).reduce((a, b) => a + b, 0) - startTotal) / 100;
   const nzDrift = (Object.values(nz.elo).reduce((a, b) => a + b, 0) - startTotal) / 100;
 
   function generateRandom() {
-    if (players.length < 2) return;
-    // Seed from current zero-sum ratings (already reflect any logged matches).
+    if (players.length < minPlayers) return;
+    // Seed from current ratings (already reflect any logged matches).
     const est: Record<string, number> = {};
-    players.forEach(p => { est[p.id] = zero.elo[p.id] ?? toElo(p.usta); });
+    players.forEach(p => { est[p.id] = nz.elo[p.id] ?? toElo(p.usta); });
     const newM: Match[] = [];
+    const DOUBLES_RANGE = 100; // 1.0 USTA — a realistic foursome plays within one level
+    const SINGLES_RANGE = 150; // 1.5 USTA — opponents are within 1.5 levels of each other
+
+    // Singles: a random player vs an opponent within ~1.5 USTA — a 2.5 won't face a 4.5.
+    const makeSingles = (): { teamA: string[]; teamB: string[] } => {
+      const a = players[Math.floor(Math.random() * players.length)];
+      let pool = players.filter(p => p.id !== a.id && Math.abs(est[p.id] - est[a.id]) <= SINGLES_RANGE);
+      if (!pool.length) {
+        // nobody in range → take the single nearest opponent in rating
+        pool = players.filter(p => p.id !== a.id)
+          .sort((x, y) => Math.abs(est[x.id] - est[a.id]) - Math.abs(est[y.id] - est[a.id]))
+          .slice(0, 1);
+      }
+      const b = pool[Math.floor(Math.random() * pool.length)];
+      return { teamA: [a.id], teamB: [b.id] };
+    };
+    // Doubles: the 4 players must span ≤1.0 USTA TOTAL (not just be near one anchor) — so
+    // a 4.5 never partners or faces a 2.5. Sort by rating and draw a random window of 4
+    // consecutive players whose top-to-bottom spread is ≤ range, then balance the teams.
+    const makeDoubles = (): { teamA: string[]; teamB: string[] } => {
+      const sorted = [...players].sort((a, b) => est[a.id] - est[b.id]);
+      const starts: number[] = [];
+      for (let s = 0; s + 4 <= sorted.length; s++) {
+        if (est[sorted[s + 3].id] - est[sorted[s].id] <= DOUBLES_RANGE) starts.push(s);
+      }
+      let s: number;
+      if (starts.length) {
+        s = starts[Math.floor(Math.random() * starts.length)];
+      } else {
+        // No 4 players sit within range → use the tightest window available.
+        s = 0; let bestSpan = Infinity;
+        for (let t = 0; t + 4 <= sorted.length; t++) {
+          const span = est[sorted[t + 3].id] - est[sorted[t].id];
+          if (span < bestSpan) { bestSpan = span; s = t; }
+        }
+      }
+      const four = sorted.slice(s, s + 4).map(p => p.id); // already rating-sorted
+      // Pair weakest with strongest vs the middle two so the two team averages stay close.
+      return { teamA: [four[0], four[3]], teamB: [four[1], four[2]] };
+    };
+
     for (let i = 0; i < genCount; i++) {
-      const ai = Math.floor(Math.random() * players.length);
-      let bi = Math.floor(Math.random() * (players.length - 1));
-      if (bi >= ai) bi++;
-      const A = players[ai].id, B = players[bi].id;
-      const sets = biasedMatchSets(est[A], est[B]);
-      newM.push({ id: crypto.randomUUID(), a: A, b: B, sets });
+      // In "both" mode each match is independently singles or doubles (50/50); a single
+      // player thus accrues both kinds into one rating. Force singles if too few players.
+      const kind = format === "both" ? (Math.random() < 0.5 ? "doubles" : "singles") : format;
+      const { teamA, teamB } = kind === "doubles" && players.length >= 4 ? makeDoubles() : makeSingles();
+      const ra = avg(teamA.map(id => est[id]));
+      const rb = avg(teamB.map(id => est[id]));
+      const sets = biasedMatchSets(ra, rb);
+      newM.push({ id: crypto.randomUUID(), teamA, teamB, sets });
       const t = totalGames(sets);
       const sa = t.a > t.b ? 1 : t.a < t.b ? 0 : 0.5;
-      const ea = expectedScore(est[A], est[B]);
-      est[A] += 16 * (sa - ea); est[B] -= 16 * (sa - ea);
+      const ea = expectedScore(ra, rb);
+      const d = 16 * (sa - ea);
+      teamA.forEach(id => { est[id] += d / teamA.length; });
+      teamB.forEach(id => { est[id] -= d / teamB.length; });
     }
     setMatches(prev => [...prev, ...newM]);
   }
@@ -271,10 +301,53 @@ export default function CombinedPage() {
   const updatePlayer = (id: string, patch: Partial<Player>) =>
     setPlayers(prev => prev.map(p => p.id === id ? { ...p, ...patch } : p));
 
-  // Combined standings sorted by zero-sum rating.
+  // Standings sorted by non-zero rating.
   const rows = [...players]
-    .map(p => ({ p, z: toUsta(zero.elo[p.id] ?? toElo(p.usta)), nzr: toUsta(nz.elo[p.id] ?? toElo(p.usta)) }))
-    .sort((a, b) => b.z - a.z);
+    .map(p => ({ p, nzr: toUsta(nz.elo[p.id] ?? toElo(p.usta)) }))
+    .sort((a, b) => b.nzr - a.nzr);
+
+  // Per-match rating history for the tracked player, derived from the timeline so the
+  // before/after/delta exactly match what the algorithm produced.
+  const tracked = useMemo(() => {
+    const id = trackedId;
+    const tl = nz.timeline[id] ?? [];
+    const nameOf = (pid: string) => players.find(p => p.id === pid)?.name ?? pid;
+    const startElo = tl[0] ?? toElo(players.find(p => p.id === id)?.usta ?? 0);
+    const series: number[] = [startElo]; // elo after each of THEIR matches (for the chart)
+    // Rating a given player carried INTO match j (the value the algorithm actually used).
+    const ratingAt = (pid: string, j: number) =>
+      toUsta(nz.timeline[pid]?.[j] ?? toElo(players.find(p => p.id === pid)?.usta ?? 0));
+    const hist = matches.flatMap((m, j) => {
+      const inA = m.teamA.includes(id), inB = m.teamB.includes(id);
+      if (!inA && !inB) return [];
+      const beforeElo = tl[j] ?? startElo;
+      const afterElo = tl[j + 1] ?? beforeElo;
+      series.push(afterElo);
+      const mine = inA ? m.teamA : m.teamB;
+      const opp = inA ? m.teamB : m.teamA;
+      const withRating = (ids: string[]) => ids.map(pid => ({ name: nameOf(pid), rating: ratingAt(pid, j) }));
+      // Score and result oriented to the TRACKED player (their games first). Win follows
+      // sets won — the match result — matching the NP "win" term in the algorithm.
+      const sw = setsWon(m.sets);
+      const score = m.sets.map(s => `${inA ? s.a : s.b}-${inA ? s.b : s.a}`).join(", ");
+      const won = inA ? sw.a > sw.b : sw.b > sw.a;
+      return [{
+        no: j + 1,
+        doubles: m.teamA.length > 1,
+        partner: withRating(mine.filter(x => x !== id)),
+        opp: withRating(opp),
+        score,
+        won,
+        before: toUsta(beforeElo),
+        after: toUsta(afterElo),
+        delta: (afterElo - beforeElo) / 100,
+      }];
+    });
+    const netElo = (series[series.length - 1] ?? startElo) - startElo;
+    const biggest = hist.reduce((mx, r) => Math.abs(r.delta) > Math.abs(mx) ? r.delta : mx, 0);
+    return { hist, series, count: hist.length, net: netElo / 100, biggest, startUsta: toUsta(startElo) };
+  }, [matches, nz, trackedId, players]);
+  const trackName = players.find(p => p.id === trackedId)?.name ?? trackedId;
 
   return (
     <main className="min-h-screen" style={{ background: "#0d0d0d", color: "#e0e0e0" }}>
@@ -282,32 +355,46 @@ export default function CombinedPage() {
         <h1 className="text-xs font-bold tracking-[0.2em] uppercase" style={{ color: "#00d4ff", fontFamily: MONO }}>COMBINED</h1>
         <span style={{ color: "#2a2a2a" }}>—</span>
         <span className="text-[10px] tracking-[0.15em] uppercase" style={{ color: "#444", fontFamily: MONO }}>
-          zero-sum vs non-zero · same matches
+          non-zero · singles + doubles
         </span>
         <div className="ml-auto flex items-center gap-3">
-          <Link href="/" className="text-[10px] tracking-[0.15em] uppercase px-2 py-1 rounded"
-            style={{ color: "#666", background: "#111", border: "1px solid #1e1e1e", fontFamily: MONO }}>zero-sum</Link>
-          <Link href="/non-zero" className="text-[10px] tracking-[0.15em] uppercase px-2 py-1 rounded"
-            style={{ color: "#ff8800", background: "#1a1206", border: "1px solid #2a1f10", fontFamily: MONO }}>non-zero</Link>
           <span className="text-xs px-2 py-1 rounded tabular-nums" style={{ color: "#666", background: "#111", border: "1px solid #1e1e1e", fontFamily: MONO }}>K {baseK}</span>
           <span className="text-xs px-2 py-1 rounded tabular-nums" style={{ color: "#666", background: "#111", border: "1px solid #1e1e1e", fontFamily: MONO }}>H {H}</span>
         </div>
       </header>
 
       <div className="px-6 py-3 text-[11px] leading-relaxed" style={{ color: "#777", fontFamily: MONO, borderBottom: "1px solid #141414" }}>
-        Same generated match log scored two ways. Generation is biased to real-world odds
-        (<span style={{ color: "#e0e0e0" }}>a 5.0 beats a 4.5 ≈ 98%</span>). Watch the zero-sum lines settle while the
-        non-zero lines drift — and compare the Σ drift readouts.
+        Non-zero replay of a generated match log (singles or doubles). Generation is biased to
+        real-world odds (<span style={{ color: "#e0e0e0" }}>a 5.0 beats a 4.5 ≈ 98%</span>). Each player
+        moves by their own K, so the Σ drifts as newbies and veterans converge at different speeds.
       </div>
 
       <div className="p-5 flex flex-col lg:flex-row gap-5">
         {/* Left: roster + generate */}
         <div className="space-y-4" style={{ flex: "0 0 320px" }}>
-          <SectionCard title="Generate">
+          <SectionCard title="Generate" right={
+            <div className="flex gap-1">
+              {(["singles", "doubles", "both"] as Format[]).map(f => {
+                const active = format === f;
+                return (
+                  <button key={f} onClick={() => setFormat(f)}
+                    className="rounded px-2 py-0.5 text-[9px] tracking-[0.1em] uppercase"
+                    style={{
+                      fontFamily: MONO,
+                      background: active ? "#06283a" : "#0d0d0d",
+                      color: active ? "#00d4ff" : "#444",
+                      border: `1px solid ${active ? "#0e4d6b" : "#1e1e1e"}`,
+                    }}>
+                    {f}
+                  </button>
+                );
+              })}
+            </div>
+          }>
             <div className="flex items-center gap-2">
               <button onClick={generateRandom} className="flex-1 py-2 rounded text-[11px] font-semibold"
                 style={{ fontFamily: MONO, background: "#00d4ff", color: "#000" }}>
-                Generate biased matches
+                Generate biased {format === "both" ? "singles + doubles" : format}
               </button>
               <input type="number" value={genCount} min={1} max={1000}
                 onChange={e => setGenCount(Math.max(1, Number(e.target.value)))}
@@ -320,22 +407,14 @@ export default function CombinedPage() {
                 clear all {matches.length} matches
               </button>
             )}
-            <div className="grid grid-cols-2 gap-2 mt-3">
-              <div className="rounded p-2 text-center" style={{ background: "#0a0a0a", border: "1px solid #1a2a1a" }}>
-                <div className="text-[8px]" style={{ color: "#444", fontFamily: MONO }}>zero-sum Σ drift</div>
-                <div className="text-sm tabular-nums" style={{ color: Math.abs(zeroDrift) < 0.01 ? "#CCFF00" : "#ffaa00", fontFamily: MONO }}>
-                  {zeroDrift >= 0 ? "+" : ""}{zeroDrift.toFixed(2)}
-                </div>
-              </div>
-              <div className="rounded p-2 text-center" style={{ background: "#0a0a0a", border: "1px solid #2a1f10" }}>
-                <div className="text-[8px]" style={{ color: "#444", fontFamily: MONO }}>non-zero Σ drift</div>
-                <div className="text-sm tabular-nums" style={{ color: Math.abs(nzDrift) < 0.01 ? "#555" : "#ff8800", fontFamily: MONO }}>
-                  {nzDrift >= 0 ? "+" : ""}{nzDrift.toFixed(2)}
-                </div>
+            <div className="rounded p-2 text-center mt-3" style={{ background: "#0a0a0a", border: "1px solid #2a1f10" }}>
+              <div className="text-[8px]" style={{ color: "#444", fontFamily: MONO }}>Σ drift (non-zero)</div>
+              <div className="text-sm tabular-nums" style={{ color: Math.abs(nzDrift) < 0.01 ? "#555" : "#ff8800", fontFamily: MONO }}>
+                {nzDrift >= 0 ? "+" : ""}{nzDrift.toFixed(2)}
               </div>
             </div>
             <p className="text-[8px] mt-2" style={{ color: "#333", fontFamily: MONO }}>
-              zero-sum drift is always ~0 by construction; non-zero drifts as newbies and veterans move unequally.
+              non-zero drifts away from 0 as newbies and veterans move at different K.
             </p>
           </SectionCard>
 
@@ -355,12 +434,11 @@ export default function CombinedPage() {
                       style={{ width: 44, background: "#0d0d0d", border: "1px solid #1e1e1e", color: "#CCFF00", fontFamily: MONO }} />
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="text-[9px]" style={{ color: "#444" }}>matches</span>
+                    <span className="text-[9px]" style={{ color: "#444" }}>matches played</span>
                     <input type="number" value={p.exp ?? 0} min={0} max={200} step={1} disabled={locked}
                       onChange={e => updatePlayer(p.id, { exp: Math.max(0, Number(e.target.value)) })}
                       className="rounded px-1 py-1 text-[10px] text-center outline-none"
                       style={{ width: 40, background: "#0d0d0d", border: "1px solid #1e1e1e", color: "#ff8800", fontFamily: MONO }} />
-                    <div className="flex-1"><ConfidenceToggle value={p.confidence ?? "quiz"} locked={locked} onChange={v => updatePlayer(p.id, { confidence: v })} /></div>
                   </div>
                 </div>
               ))}
@@ -368,61 +446,124 @@ export default function CombinedPage() {
           </SectionCard>
         </div>
 
-        {/* Right: the two graphs + standings */}
+        {/* Right: graph + standings */}
         <div className="flex-1 space-y-4">
-          <SectionCard title="Zero-sum — rating over matches (shared K, Σ=0)">
-            <ConvergenceChart players={players} timeline={zero.timeline} accent="#CCFF00" />
-          </SectionCard>
-          <SectionCard title="Non-zero — rating over matches (own K, Σ≠0)">
+          <SectionCard title="Rating over matches (non-zero, own K)">
             <ConvergenceChart players={players} timeline={nz.timeline} accent="#ff8800" />
           </SectionCard>
 
-          <SectionCard title="Standings — both algorithms">
+          <SectionCard title="Standings">
             <div className="grid gap-2 text-[9px] pb-2"
-              style={{ gridTemplateColumns: "1.5rem 1fr 3rem 4rem 4rem 4.5rem", color: "#333", fontFamily: MONO, borderBottom: "1px solid #1a1a1a" }}>
+              style={{ gridTemplateColumns: "1.5rem 1fr 3rem 5rem", color: "#333", fontFamily: MONO, borderBottom: "1px solid #1a1a1a" }}>
               <span>#</span><span>player</span><span className="text-right">start</span>
-              <span className="text-right" style={{ color: "#7a8a3a" }}>zero</span>
-              <span className="text-right" style={{ color: "#aa7a3a" }}>non-zero</span>
-              <span className="text-right">Δ (nz−zero)</span>
+              <span className="text-right" style={{ color: "#aa7a3a" }}>rating</span>
             </div>
-            {rows.map((r, i) => {
-              const diff = r.nzr - r.z;
-              return (
-                <div key={r.p.id} className="grid gap-2 items-center py-1 text-[11px]"
-                  style={{ gridTemplateColumns: "1.5rem 1fr 3rem 4rem 4rem 4.5rem", fontFamily: MONO, borderBottom: "1px solid #141414" }}>
-                  <span style={{ color: i === 0 ? "#00d4ff" : "#444" }}>{i + 1}</span>
-                  <span className="truncate" style={{ color: "#e0e0e0" }}>{r.p.name}
-                    <span className="text-[8px] ml-1" style={{ color: "#555" }}>{(r.p.exp ?? 0) >= H ? "vet" : "new"}</span>
-                  </span>
-                  <span className="text-right tabular-nums" style={{ color: "#444" }}>{r.p.usta.toFixed(1)}</span>
-                  <span className="text-right tabular-nums" style={{ color: "#CCFF00" }}>{r.z.toFixed(2)} <span className="text-[8px]" style={{ color: "#555" }}>{ustaLabel(r.z)}</span></span>
-                  <span className="text-right tabular-nums" style={{ color: "#ff8800" }}>{r.nzr.toFixed(2)}</span>
-                  <span className="text-right tabular-nums" style={{ color: Math.abs(diff) < 0.005 ? "#444" : diff > 0 ? "#66e0a3" : "#ff7b7b" }}>
-                    {diff >= 0 ? "+" : ""}{diff.toFixed(2)}
-                  </span>
-                </div>
-              );
-            })}
+            {rows.map((r, i) => (
+              <div key={r.p.id} className="grid gap-2 items-center py-1 text-[11px]"
+                style={{ gridTemplateColumns: "1.5rem 1fr 3rem 5rem", fontFamily: MONO, borderBottom: "1px solid #141414" }}>
+                <span style={{ color: i === 0 ? "#00d4ff" : "#444" }}>{i + 1}</span>
+                <span className="truncate" style={{ color: "#e0e0e0" }}>{r.p.name}
+                  <span className="text-[8px] ml-1" style={{ color: "#555" }}>{(r.p.exp ?? 0) >= H ? "vet" : "new"}</span>
+                </span>
+                <span className="text-right tabular-nums" style={{ color: "#444" }}>{r.p.usta.toFixed(1)}</span>
+                <span className="text-right tabular-nums" style={{ color: "#ff8800" }}>{r.nzr.toFixed(2)} <span className="text-[8px]" style={{ color: "#555" }}>{ustaLabel(r.nzr)}</span></span>
+              </div>
+            ))}
           </SectionCard>
 
           {matches.length > 0 && (
             <SectionCard title="Match Log (last 20)">
               <div className="space-y-0.5">
                 {matches.slice(-20).reverse().map((m, i) => {
-                  const pA = players.find(p => p.id === m.a), pB = players.find(p => p.id === m.b);
-                  const t = totalGames(m.sets);
-                  const aWon = t.a > t.b;
+                  const nameOf = (id: string) => players.find(p => p.id === id)?.name ?? id;
+                  const labelA = m.teamA.map(nameOf).join(" / ");
+                  const labelB = m.teamB.map(nameOf).join(" / ");
+                  const isDoubles = m.teamA.length > 1;
+                  const sw = setsWon(m.sets);
+                  const aWon = sw.a > sw.b;
                   return (
                     <div key={m.id} className="flex items-center gap-2 py-0.5 text-[10px]" style={{ fontFamily: MONO, borderBottom: "1px solid #121212" }}>
                       <span className="tabular-nums text-[8px] w-6 text-right shrink-0" style={{ color: "#2e2e2e" }}>{matches.length - i}</span>
-                      <span style={{ color: aWon ? "#c0c0c0" : "#444" }}>{pA?.name}</span>
+                      <span className="text-[7px] px-1 py-0.5 rounded shrink-0" style={{ color: isDoubles ? "#00d4ff" : "#888", background: isDoubles ? "#06283a" : "#1a1a1a", border: `1px solid ${isDoubles ? "#0e4d6b" : "#222"}` }}>{isDoubles ? "2v2" : "1v1"}</span>
+                      <span style={{ color: aWon ? "#c0c0c0" : "#444" }}>{labelA}</span>
                       <span style={{ color: "#252525" }}>vs</span>
-                      <span style={{ color: !aWon ? "#c0c0c0" : "#444" }}>{pB?.name}</span>
+                      <span style={{ color: !aWon ? "#c0c0c0" : "#444" }}>{labelB}</span>
                       <span className="ml-auto shrink-0" style={{ color: "#444" }}>{scoreLabel(m.sets)}</span>
                     </div>
                   );
                 })}
               </div>
+            </SectionCard>
+          )}
+
+          {matches.length > 0 && (
+            <SectionCard title="Player tracker — rating fluctuation" right={
+              <select value={trackedId} onChange={e => setTrackedId(e.target.value)}
+                className="rounded px-2 py-0.5 text-[10px] outline-none"
+                style={{ fontFamily: MONO, background: "#06283a", color: "#00d4ff", border: "1px solid #0e4d6b" }}>
+                {players.map(p => <option key={p.id} value={p.id} style={{ background: "#0d0d0d" }}>{p.name}</option>)}
+              </select>
+            }>
+              {tracked.count === 0 ? (
+                <p className="text-[11px] text-center py-8" style={{ color: "#333", fontFamily: MONO }}>
+                  {trackName} hasn’t played any of the generated matches yet
+                </p>
+              ) : (
+                <>
+                  <div className="grid grid-cols-4 gap-2 mb-3 text-center">
+                    {[
+                      { label: "matches", value: String(tracked.count), color: "#888" },
+                      { label: "start", value: tracked.startUsta.toFixed(2), color: "#666" },
+                      { label: "net Δ", value: `${tracked.net >= 0 ? "+" : ""}${tracked.net.toFixed(2)}`, color: tracked.net >= 0 ? "#66e0a3" : "#ff7b7b" },
+                      { label: "biggest swing", value: `${tracked.biggest >= 0 ? "+" : ""}${tracked.biggest.toFixed(2)}`, color: tracked.biggest >= 0 ? "#66e0a3" : "#ff7b7b" },
+                    ].map(s => (
+                      <div key={s.label} className="rounded p-1.5" style={{ background: "#0a0a0a", border: "1px solid #1a1a1a" }}>
+                        <div className="text-[8px]" style={{ color: "#444", fontFamily: MONO }}>{s.label}</div>
+                        <div className="text-sm tabular-nums" style={{ color: s.color, fontFamily: MONO }}>{s.value}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <ConvergenceChart
+                    players={[{ id: trackedId, name: trackName, usta: tracked.startUsta }]}
+                    timeline={{ [trackedId]: tracked.series }}
+                    accent="#00d4ff" />
+
+                  <div className="grid gap-2 text-[8px] pt-3 pb-1"
+                    style={{ gridTemplateColumns: "2rem 2.2rem 1fr 1.4rem 4rem 4rem 3.5rem", color: "#333", fontFamily: MONO, borderBottom: "1px solid #1a1a1a" }}>
+                    <span>#</span><span>type</span><span>vs (rating) · partner</span>
+                    <span className="text-center">w/l</span><span className="text-right">score</span><span className="text-right">→ rating</span><span className="text-right">Δ</span>
+                  </div>
+                  <div className="max-h-64 overflow-y-auto">
+                    {[...tracked.hist].reverse().map(r => (
+                      <div key={r.no} className="grid gap-2 items-center py-1 text-[10px]"
+                        style={{ gridTemplateColumns: "2rem 2.2rem 1fr 1.4rem 4rem 4rem 3.5rem", fontFamily: MONO, borderBottom: "1px solid #141414" }}>
+                        <span className="tabular-nums" style={{ color: "#2e2e2e" }}>{r.no}</span>
+                        <span className="text-[7px] px-1 py-0.5 rounded text-center" style={{ color: r.doubles ? "#00d4ff" : "#888", background: r.doubles ? "#06283a" : "#1a1a1a", border: `1px solid ${r.doubles ? "#0e4d6b" : "#222"}` }}>{r.doubles ? "2v2" : "1v1"}</span>
+                        <span className="leading-tight" style={{ color: "#bbb" }}>
+                          {r.opp.map((o, k) => (
+                            <span key={k}>
+                              {k > 0 && <span style={{ color: "#333" }}> / </span>}
+                              {o.name} <span className="tabular-nums" style={{ color: "#d09a4a" }}>{o.rating.toFixed(2)}</span>
+                            </span>
+                          ))}
+                          {r.partner.length > 0 && (
+                            <span style={{ color: "#555" }}> · w/ {r.partner.map((p, k) => (
+                              <span key={k}>{k > 0 && ", "}{p.name} <span className="tabular-nums" style={{ color: "#6a6a55" }}>{p.rating.toFixed(2)}</span></span>
+                            ))}</span>
+                          )}
+                        </span>
+                        <span className="text-center text-[9px] font-bold" style={{ color: r.won ? "#66e0a3" : "#ff7b7b" }}>{r.won ? "W" : "L"}</span>
+                        <span className="text-right tabular-nums" style={{ color: r.won ? "#9a9a9a" : "#7a5a5a" }}>{r.score}</span>
+                        <span className="text-right tabular-nums" style={{ color: "#ff8800" }}>{r.after.toFixed(2)}</span>
+                        <span className="text-right tabular-nums" style={{ color: Math.abs(r.delta) < 0.005 ? "#444" : r.delta > 0 ? "#66e0a3" : "#ff7b7b" }}>
+                          {r.delta >= 0 ? "+" : ""}{r.delta.toFixed(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
             </SectionCard>
           )}
         </div>

@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Korta Rating Algorithm — Mathematical Specification</title>
+<script>
+  window.MathJax = {
+    tex: { inlineMath: [['\\(', '\\)']], displayMath: [['\\[', '\\]']] },
+    chtml: { scale: 1.05 }
+  };
+</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" id="MathJax-script" async></script>
+<style>
+  :root {
+    --bg: #0d0d0d; --panel: #111; --line: #1e1e1e; --text: #e0e0e0;
+    --muted: #888; --dim: #555; --accent: #00d4ff; --lime: #CCFF00; --orange: #ff8800; --gold: #d09a4a;
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", "Roboto Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg); color: var(--text); margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.65; -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 56px 28px 120px; }
+  header { border-bottom: 1px solid var(--line); padding-bottom: 24px; margin-bottom: 8px; }
+  h1 { font-size: 24px; letter-spacing: .04em; margin: 0 0 6px; }
+  h1 .tag { color: var(--accent); font-family: var(--mono); font-size: 12px; letter-spacing: .25em; text-transform: uppercase; display: block; margin-bottom: 10px; }
+  .sub { color: var(--muted); font-size: 14px; }
+  h2 {
+    font-size: 17px; margin: 48px 0 14px; padding-top: 8px; letter-spacing: .02em;
+    border-top: 1px solid var(--line); padding-top: 28px;
+  }
+  h2 .n { color: var(--dim); font-family: var(--mono); font-size: 13px; margin-right: 10px; }
+  h3 { font-size: 14px; color: var(--accent); margin: 26px 0 8px; letter-spacing: .03em; }
+  p { margin: 12px 0; }
+  code { font-family: var(--mono); font-size: 12.5px; background: #181818; padding: 1px 6px; border-radius: 4px; color: var(--lime); }
+  .muted { color: var(--muted); }
+  .eq { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 18px; margin: 16px 0; overflow-x: auto; }
+  ul { padding-left: 22px; }
+  li { margin: 6px 0; }
+  table { width: 100%; border-collapse: collapse; margin: 18px 0; font-size: 13.5px; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  th { color: var(--dim); font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: .1em; font-weight: 600; }
+  td code { background: none; padding: 0; }
+  .sym { font-family: var(--mono); color: var(--accent); }
+  .note { background: #0a0a0a; border-left: 2px solid var(--accent); border-radius: 0 6px 6px 0; padding: 12px 18px; margin: 18px 0; font-size: 13.5px; color: #bcbcbc; }
+  .note.warn { border-left-color: var(--orange); }
+  .example { background: #0a0a0a; border: 1px solid var(--line); border-radius: 8px; padding: 4px 20px 16px; margin: 18px 0; }
+  .example h4 { color: var(--gold); font-size: 13px; letter-spacing: .02em; margin: 16px 0 6px; }
+  .example .res { font-family: var(--mono); font-size: 13px; }
+  .pos { color: #66e0a3; } .neg { color: #ff7b7b; }
+  footer { margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; font-family: var(--mono); }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1><span class="tag">Korta · Combined Page</span>Rating Algorithm — Mathematical Specification</h1>
+  <p class="sub">A non-zero, margin-aware Elo variant for players who play both singles and doubles.
+  This document specifies the exact math implemented in <code>app/combined/page.tsx</code>.</p>
+</header>
+
+<h2><span class="n">0</span>Scale &amp; notation</h2>
+<p>Ratings live on an internal Elo scale where one NTRP/USTA level equals 100 points:</p>
+<div class="eq">\[ R_{\text{elo}} = 100 \cdot u_{\text{usta}} \qquad\Longleftrightarrow\qquad u_{\text{usta}} = R_{\text{elo}} / 100 \]</div>
+<p>So a full level gap is \(100\) Elo and the standard 400-divisor Elo curve makes a one-level gap ≈ 64% win probability. A match is played between <span class="sym">team A</span> and <span class="sym">team B</span> (one player each in singles, two in doubles). All quantities below are written from team A's perspective; team B's are obtained by swapping.</p>
+
+<table>
+  <tr><th>Symbol</th><th>Meaning</th></tr>
+  <tr><td class="sym">\(R_i\)</td><td>current rating of player \(i\) (Elo scale)</td></tr>
+  <tr><td class="sym">\(R_A,\,R_B\)</td><td>team ratings — the mean of each team's members</td></tr>
+  <tr><td class="sym">\(g_A,\,g_B\)</td><td>total games won by each team across all sets</td></tr>
+  <tr><td class="sym">\(\sigma_A,\,\sigma_B\)</td><td>number of sets won by each team</td></tr>
+  <tr><td class="sym">\(E_A\)</td><td>expected score (win probability) of team A</td></tr>
+  <tr><td class="sym">\(S_A\)</td><td>actual score of team A from the result</td></tr>
+  <tr><td class="sym">\(K_i\)</td><td>effective update step for player \(i\)</td></tr>
+</table>
+
+<h2><span class="n">1</span>Team rating</h2>
+<p>A team's rating is the arithmetic mean of its members' ratings. Singles is simply the one-member case.</p>
+<div class="eq">\[ R_A = \frac{1}{|A|}\sum_{i \in A} R_i, \qquad R_B = \frac{1}{|B|}\sum_{j \in B} R_j \]</div>
+
+<h2><span class="n">2</span>Expected score</h2>
+<p>The standard logistic Elo curve on the team ratings:</p>
+<div class="eq">\[ E_A = \frac{1}{1 + 10^{\,(R_B - R_A)/400}}, \qquad E_B = 1 - E_A \]</div>
+
+<h2><span class="n">3</span>Actual score — the gradient blend</h2>
+<p>The actual score \(S_A\) is the heart of the algorithm. It interpolates between two philosophies based on how far apart the teams are.</p>
+
+<h3>3.1 Margin component (UTR-style)</h3>
+<p>The share of games won — pure margin, ignoring who "won":</p>
+<div class="eq">\[ \mu = \frac{g_A}{g_A + g_B} \in [0, 1] \]</div>
+
+<h3>3.2 Match-win indicator (sets)</h3>
+<p>Whether team A <em>won the match</em>, decided by sets won — not games:</p>
+<div class="eq">\[ \omega = \begin{cases} 1 & \sigma_A > \sigma_B \\[2pt] \tfrac{1}{2} & \sigma_A = \sigma_B \\[2pt] 0 & \sigma_A < \sigma_B \end{cases} \]</div>
+<div class="note">Using <strong>sets</strong> (not total games) here is deliberate: it preserves the “No-Punishment” promise that winning the match cannot, by itself, drag your score below \(\tfrac12\). The two only differ on pathological scorelines (e.g. winning \(7\text{-}6,\,0\text{-}6,\,7\text{-}6\) — two sets but fewer total games).</div>
+
+<h3>3.3 No-Punishment score</h3>
+<p>Half credit for the result, half for the margin:</p>
+<div class="eq">\[ S^{\text{NP}} = \tfrac{1}{2}\,\omega + \tfrac{1}{2}\,\mu \]</div>
+
+<h3>3.4 Gradient weight</h3>
+<p>How much to trust margin over result, as a function of the rating gap. With span \(\Delta = 100\) Elo (one level):</p>
+<div class="eq">\[ w = \operatorname{clamp}\!\left(\frac{|R_A - R_B|}{\Delta},\, 0,\, 1\right) \]</div>
+<p>Equal teams give \(w = 0\); a gap of one full level or more gives \(w = 1\).</p>
+
+<h3>3.5 The blend</h3>
+<div class="eq">\[ S_A = (1 - w)\,S^{\text{NP}} + w\,\mu \;=\; \underbrace{\tfrac{1}{2}(1-w)\,\omega}_{\text{result}} \;+\; \underbrace{\left(\tfrac{1}{2} + \tfrac{1}{2}w\right)\mu}_{\text{margin}} \]</div>
+<ul>
+  <li><strong>Even matches</strong> \((w \to 0)\): \(S_A \to S^{\text{NP}}\) — winning the match matters, margin is half-weighted.</li>
+  <li><strong>Lopsided matches</strong> \((w \to 1)\): \(S_A \to \mu\) — pure margin; the result is ignored. A heavy favorite must win <em>convincingly</em> or lose ground.</li>
+</ul>
+<div class="note">The result term's influence on the score is \(\dfrac{\partial S_A}{\partial \omega} = \tfrac{1}{2}(1-w)\), which fades to \(0\) as the gap reaches one level. So “winning the match protects you” applies fully in close matches and not at all in mismatches — by design.</div>
+
+<h2><span class="n">4</span>Rating update — non-zero, per player</h2>
+<p>The deviation of result from expectation is the <em>signal</em>:</p>
+<div class="eq">\[ \delta = S_A - E_A \]</div>
+<p>Each player moves by their <strong>own</strong> step \(K_i\), and a team's movement is split equally among its members:</p>
+<div class="eq">\[ R_i \;\leftarrow\; R_i + \frac{K_i\,\delta}{|A|}\quad (i \in A), \qquad R_j \;\leftarrow\; R_j - \frac{K_j\,\delta}{|B|}\quad (j \in B) \]</div>
+<div class="note warn">Because each player carries a different \(K_i\), the per-match changes do <strong>not</strong> sum to zero: \(\sum \Delta R \neq 0\). This is the <em>non-zero</em> design — newcomers and veterans converge at different speeds, and total rating in the pool drifts. (The score signal is still symmetric — see §6.)</div>
+
+<h2><span class="n">5</span>Effective step \(K_i\) — dynamic K with calibration</h2>
+<p>A player's step shrinks as they accumulate matches, so newcomers move fast and established players stabilise. Let \(m_i\) be player \(i\)'s total matches played (prior history plus matches so far), with base step \(K_0\) and half-life \(H\):</p>
+<div class="eq">\[ \varphi_i = \max\!\left(0,\; 1 - \frac{m_i}{2H}\right) \qquad\text{(calibration fade)} \]</div>
+<div class="eq">\[ n_i = m_i - \tfrac{H}{2}\,\varphi_i \qquad\text{(calibrated effective experience)} \]</div>
+<div class="eq">\[ K_i = \frac{K_0}{1 + n_i / H} \]</div>
+<p>The \(-\tfrac{H}{2}\varphi_i\) term is a <strong>calibration boost</strong>: a brand-new player \((m_i = 0)\) gets \(n_i = -\tfrac{H}{2}\), so</p>
+<div class="eq">\[ K_i\big|_{m_i = 0} = \frac{K_0}{1 - \tfrac{1}{2}} = 2K_0 \]</div>
+<p>— double the base step on their first match — easing back to the plain decay curve by \(m_i = 2H\) matches. This produces <em>bigger movement in the beginning</em> while a rating is still being established.</p>
+
+<h2><span class="n">6</span>Properties</h2>
+<ul>
+  <li><strong>Symmetric signal.</strong> Since \(\mu_B = 1-\mu\), \(\omega_B = 1-\omega\), and \(w\) is shared, \(S_B = 1 - S_A\); with \(E_B = 1 - E_A\) this gives \(\delta_B = -\delta_A\). The result is fair even though the magnitudes of \(\Delta R\) differ.</li>
+  <li><strong>Non-zero sum.</strong> \(\sum \Delta R = \delta\!\left(\frac{1}{|A|}\sum_{i\in A} K_i - \frac{1}{|B|}\sum_{j\in B} K_j\right)\), which is \(0\) only when both sides' mean \(K\) coincide.</li>
+  <li><strong>“W” need not mean a gain.</strong> A win \((\omega = 1)\) raises \(S_A\), but in the lopsided regime \((w=1)\) the result drops out and a favorite can still finish with \(\delta < 0\) if \(\mu < E_A\).</li>
+</ul>
+
+<h2><span class="n">7</span>Worked examples</h2>
+
+<div class="example">
+  <h4>A · Even match, normal scoreline</h4>
+  <p class="muted">Equal teams \(R_A = R_B = 500\) (USTA 5.0). A wins \(6\text{-}3,\,6\text{-}4\).</p>
+  <p class="res">\(g_A=12,\ g_B=7 \Rightarrow \mu = 0.632\). Sets \(2\text{-}0 \Rightarrow \omega = 1\). \(w=0\).<br>
+  \(S^{\text{NP}} = 0.5(1) + 0.5(0.632) = 0.816\), \(S_A = 0.816\), \(E_A = 0.5\).<br>
+  \(\delta = +0.316\) → with \(K_i = 32\): <span class="pos">\(\Delta R_A = +10.1\) Elo \(\approx +0.10\) USTA</span>.</p>
+</div>
+
+<div class="example">
+  <h4>B · The pathological split — why sets, not games</h4>
+  <p class="muted">Equal teams. A wins the match \(7\text{-}6,\,0\text{-}6,\,7\text{-}6\) (two sets) but loses the game count \(14\text{-}18\).</p>
+  <p class="res">\(\mu = 14/32 = 0.438\). Sets \(2\text{-}1 \Rightarrow \omega = 1\). \(w=0\).<br>
+  \(S_A = 0.5(1) + 0.5(0.438) = 0.719\), \(\delta = +0.219\) → <span class="pos">A gains</span>.<br>
+  <span class="muted">Under a games-based win term, \(\omega=0\), giving \(S_A = 0.219\), \(\delta = -0.281\) → A would <span class="neg">lose</span> despite winning the match.</span></p>
+</div>
+
+<div class="example">
+  <h4>C · Lopsided match — the result fades out</h4>
+  <p class="muted">\(R_A = 500\) (5.0) vs \(R_B = 370\) (3.7); gap \(130\) Elo \(\Rightarrow w = 1\). A wins \(6\text{-}1,\,7\text{-}6\).</p>
+  <p class="res">\(g_A=13,\ g_B=7 \Rightarrow \mu = 0.65\). \(S_A = \mu = 0.65\) (pure margin).<br>
+  \(E_A = \big(1 + 10^{-130/400}\big)^{-1} = 0.679\).<br>
+  \(\delta = 0.65 - 0.679 = -0.029\) → <span class="neg">a slight loss despite the win</span> — the favorite was outplayed relative to expectation.</p>
+</div>
+
+<h2><span class="n">8</span>Constants</h2>
+<table>
+  <tr><th>Symbol</th><th>Name</th><th>Value</th></tr>
+  <tr><td class="sym">\(K_0\)</td><td>base step (APP_BASE_K)</td><td>32</td></tr>
+  <tr><td class="sym">\(H\)</td><td>K half-life, in matches (APP_H)</td><td>10</td></tr>
+  <tr><td class="sym">\(\Delta\)</td><td>gradient span (GRADIENT_SPAN)</td><td>100 Elo (1 level)</td></tr>
+  <tr><td class="sym">—</td><td>Elo per USTA level</td><td>100</td></tr>
+  <tr><td class="sym">—</td><td>Elo divisor (expected score)</td><td>400</td></tr>
+</table>
+
+<h2><span class="n">A</span>Appendix — match generation (not part of rating)</h2>
+<p>The workbench synthesises matches for testing. These rules shape <em>who plays whom</em> and the scoreline realism; they do <strong>not</strong> affect the rating update above.</p>
+<ul>
+  <li><strong>Singles:</strong> a random player vs an opponent within \(1.5\) levels (\(150\) Elo).</li>
+  <li><strong>Doubles:</strong> a foursome spanning \(\le 1.0\) level (\(100\) Elo) total, split into balanced teams (weakest + strongest vs the middle two).</li>
+  <li><strong>Both:</strong> each match is independently singles or doubles (50/50); a single player accrues both into one rating.</li>
+  <li>Outcomes are drawn from a steeper “true skill” curve (divisor \(30\)) so a one-level edge wins ≈ 98% of the time, with scorelines biased toward the favorite's dominance.</li>
+</ul>
+
+<footer>
+  Korta rating algorithm — generated specification. Source of truth: <code>app/combined/page.tsx</code>
+  (functions <code>sGradient</code>, <code>expectedScore</code>, <code>effExp</code>, <code>effK</code>, <code>replay</code>).
+</footer>
+
+</div>
+</body>
+</html>

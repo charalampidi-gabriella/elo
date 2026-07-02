@@ -77,6 +77,58 @@ The mockup shows a rating like **1,240** — classic Elo magnitude (beginners ~1
 
 ⚠ **If the scale changes, the gradient span of 130 points must be re-tuned.** It currently corresponds to 1.3 USTA levels. If Korta uses 200 points per skill level (chess-Elo convention), the equivalent span is ~260 — otherwise the gradient collapses to "pure UTR" much faster than intended.
 
+### Signup → starting rating
+
+The signup screen ("What's your level?") offers two paths. Both produce a `Player` for the dashboard's replay engine: `{ usta, confidence }`. `confidence` drives both the K-decay seed (L1) and the uncertainty band (L3) — see §"Cold-start" below for failure modes this addresses.
+
+**Picker path** — user selects an NTRP band (2.5 / 3.0 / 3.5 / 4.0 / 4.5 / 5.0+) and a sub-band (low / mid / high). Self-asserted level → `confidence: "sure"`. The NTRP number is the **centre** of the sub-band, with low/high a small step either side (±0.10). `mid` is the band's nominal value exactly:
+
+| Sub-band | USTA offset from band centre |
+|---|---|
+| low  | −0.10 |
+| mid  | ±0.00 |
+| high | +0.10 |
+
+Full table:
+
+| Picker selection      | USTA | Internal Elo |
+|-----------------------|------|--------------|
+| 2.5-low / mid / high  | 2.40 / 2.50 / 2.60 | 240 / 250 / 260 |
+| 3.0-low / mid / high  | 2.90 / 3.00 / 3.10 | 290 / 300 / 310 |
+| 3.5-low / mid / high  | 3.40 / 3.50 / 3.60 | 340 / 350 / 360 |
+| 4.0-low / mid / high  | 3.90 / 4.00 / 4.10 | 390 / 400 / 410 |
+| 4.5-low / mid / high  | 4.40 / 4.50 / 4.60 | 440 / 450 / 460 |
+| 5.0+ (no sub-band)    | 5.00               | 500             |
+
+Note: adjacent sub-bands don't tile — there's a 0.30-USTA gap between e.g. `2.5-high` (2.60) and `3.0-low` (2.90). That's intentional: the picker is a chooser of discrete plausible self-ratings, not a continuous slider. A player who feels "between 2.5 and 3.0" should round to whichever side feels closer; if they're genuinely uncertain, the quiz path is the right answer. K-decay closes the gap fast in either case.
+
+5.0+ is an open bucket on the picker — no sub-band shown. Treat it as 5.00; a genuinely stronger player will rise through K-decay (a "sure" 5.0+ player still starts at `K_eff = baseK/2`, which is volatile enough to lift them in ~H matches if they're winning decisively).
+
+**Quiz path** — "Help me figure it out". The quiz resolves an NTRP band but typically not a sub-band → map to the band centre (X.00). `confidence: "quiz"`, which means the uncertainty band starts at ±0.60 USTA levels (vs ±0.20 for "sure") and `K_eff` starts at full `baseK` (vs `baseK/2` for "sure"). Both effects fade with matches played.
+
+**Why picker = "sure":** the dashboard's confidence toggle is labelled "sure / proof", but per the L1+L3 model, `confidence` only seeds *initial* volatility and uncertainty — both fade by ~2H matches. Treating a confident self-rating as "sure" gives users credit for knowing their level; if they're wrong, normal K-decay corrects it within the same window. The "Self-rated → Match-verified after 5 matches" copy on the signup screen is consistent with this — the badge change is cosmetic; the math is already calibrating from match 1.
+
+**Round-trip with `ustaLabel`:** the dashboard's display function carves a ±0.25 zone around each 0.5-step centre into thirds (mid: `|Δ| ≤ 1/12 ≈ 0.083`). Signup values round-trip cleanly: 3.40 → "3.5-low", 3.50 → "3.5", 3.60 → "3.5-high". After a few matches a rating drifts; once `|Δ|` crosses 0.083 the label moves to low/high, and once it crosses 0.25 the base level rolls over (3.75 → "4.0-low").
+
+```ts
+// Reference implementation — drop into Korta backend as-is.
+type NtrpBand = 2.5 | 3.0 | 3.5 | 4.0 | 4.5 | 5.0;
+type SubBand = "low" | "mid" | "high";
+const SUBBAND_OFFSET: Record<SubBand, number> = { low: -0.10, mid: 0, high: +0.10 };
+
+function signupToUsta(band: NtrpBand, sub?: SubBand): number {
+  return band + SUBBAND_OFFSET[sub ?? "mid"];
+}
+
+// Picker → confidence "sure"; Quiz → confidence "quiz".
+const fromPicker = (band: NtrpBand, sub: SubBand) =>
+  ({ usta: signupToUsta(band, sub), confidence: "sure" as const });
+const fromQuiz = (band: NtrpBand) =>
+  ({ usta: signupToUsta(band, "mid"), confidence: "quiz" as const });
+```
+
+A third path — "I have proof" (USTA card / verified rating upload) — isn't in the current signup screen but would map the same way as the picker (`confidence: "sure"`) with potentially a smaller starting uncertainty than ±0.20 if proof is verified. Mention this as a future hook.
+
 ### The match-logging flow feeds the rating
 
 Korta's loop is: log a match → rating updates → shows on profile/activity feed. The algorithm plugs in at the moment a match is confirmed:

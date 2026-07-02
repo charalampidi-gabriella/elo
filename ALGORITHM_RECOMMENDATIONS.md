@@ -39,9 +39,10 @@ The filter UI in §2.7 of the product doc must accept "3.5–4.0" / "3.5-low 4.0
 
 **Change:**
 - Internally store the raw Elo float — never quantize.
-- Display layer maps to overlapping sub-bands:
-  - `3.5-low` = bottom 33% of the 3.5 band, `3.5-mid` middle, `3.5-high` top.
-  - `3.5-high` and `4.0-low` share the same display string so the filter "3.5–4.0" naturally hits both.
+- Display layer maps to sub-bands **centred on the NTRP number** (the founder's mental model — a `3.5-mid` is USTA 3.50 exactly, not 3.75):
+  - `3.5-low` ≈ USTA 3.40, `3.5-mid` = 3.50, `3.5-high` ≈ 3.60.
+  - Round to nearest 0.5, then split the ±0.25 zone around it into thirds (mid: `|Δ| ≤ 1/12`).
+  - Adjacent sub-bands don't tile (gap from 3.60 to 3.90); a filter that needs to span "3.5–4.0" passes a numeric `[R_min, R_max]` and ignores labels.
 - Filters pass numeric `[R_min, R_max]` to the backend; algorithm doesn't care about the labels.
 
 Smallest possible change to make the filter honest to the corpus vocabulary without distorting the math.
