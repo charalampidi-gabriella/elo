@@ -15,7 +15,7 @@ After each match:
 ```
 new_rating = old_rating + K_match × (S − E)
 
-E = 1 / (1 + 10^((opponent − you) / 800))   ← expected win probability (divisor = 4 × ELO_PER_USTA)
+E = 1 / (1 + 10^((opponent − you) / 1600))  ← expected win probability (divisor = 4 × ELO_PER_USTA)
 S = your "score" for this match (see §2)
 K = how much the rating is allowed to move
 ```
@@ -27,7 +27,7 @@ If you perform exactly as expected (`S = E`), your rating doesn't change. Outper
 Pure win/loss `S` ignores how dominant the match was. Pure games-ratio `S` (UTR-style) can punish a favourite who wins 6-4 instead of 6-0. The gradient compromise:
 
 ```
-w       = clamp(|Ra − Rb| / 200, 0, 1)        ← gap in internal Elo points (200 = 1.0 USTA level)
+w       = clamp(|Ra − Rb| / 400, 0, 1)        ← gap in internal Elo points (400 = 1.0 USTA level)
 S_NP    = 0.5 × (win indicator) + 0.5 × games_ratio
 S_UTR   = games_ratio
 S       = (1 − w) × S_NP + w × S_UTR
@@ -70,12 +70,12 @@ Team deltas are symmetric (+Δ / −Δ) and split equally within a team → **Σ
 
 ### Rating scale
 
-The mockup shows a rating like **1,240** — classic Elo magnitude (beginners ~1000, strong club players ~1800+). The dashboard uses USTA × 200 internally (700 → 3.5; the chess-Elo convention of 200 points per skill level). Same math, different display scale. Two options for Korta:
+The mockup shows a rating like **1,240** — classic Elo magnitude (beginners ~1000, strong club players ~1800+). The dashboard uses USTA × 400 internally (1400 → 3.5; 400 points per skill level). Same math, different display scale. Two options for Korta:
 
-- **Option A — keep classic Elo display**: store and show the raw Elo number. No conversion needed. Onboarding asks for self-reported skill or USTA and maps it to a starting Elo (e.g., `1000 + (usta - 3.0) × 200`).
+- **Option A — keep classic Elo display**: store and show the raw Elo number. No conversion needed. Onboarding asks for self-reported skill or USTA and maps it to a starting Elo (e.g., `1000 + (usta - 3.0) × 400`).
 - **Option B — dual display**: show a "Korta Rating" (1,240) prominently, with an optional USTA equivalent underneath for legibility.
 
-⚠ **Scale-derived constants must move together.** The dashboard already uses the chess-Elo convention of 200 Elo per USTA level (`ELO_PER_USTA = 200`). Everything scale-dependent is derived from that constant — the expected-score divisor (`4 × ELO_PER_USTA` = 800), `GRADIENT_SPAN` (`= ELO_PER_USTA` = 200, so pure UTR at a 1.0-level gap), and the K multiplier (`K_SCALE = ELO_PER_USTA / 100`). If Korta picks a different points-per-level, change only `ELO_PER_USTA`; the divisor, span, and K scaling follow automatically and the win-prob calibration is preserved. The uncertainty bands and diversity target are expressed in USTA levels and are already scale-independent.
+⚠ **Scale-derived constants must move together.** The dashboard uses 400 Elo per USTA level (`ELO_PER_USTA = 400`). Everything scale-dependent is derived from that constant — the expected-score divisor (`4 × ELO_PER_USTA` = 1600), `GRADIENT_SPAN` (`= ELO_PER_USTA` = 400, so pure UTR at a 1.0-level gap), and the K multiplier (`K_SCALE = ELO_PER_USTA / 100`). If Korta picks a different points-per-level, change only `ELO_PER_USTA`; the divisor, span, and K scaling follow automatically and the win-prob calibration is preserved. The uncertainty bands and diversity target are expressed in USTA levels and are already scale-independent.
 
 ### Signup → starting rating
 
@@ -91,14 +91,14 @@ The signup screen ("What's your level?") offers two paths. Both produce a `Playe
 
 Full table:
 
-| Picker selection      | USTA | Internal Elo (USTA × 200) |
+| Picker selection      | USTA | Internal Elo (USTA × 400) |
 |-----------------------|------|--------------|
-| 2.5-low / mid / high  | 2.40 / 2.50 / 2.60 | 480 / 500 / 520 |
-| 3.0-low / mid / high  | 2.90 / 3.00 / 3.10 | 580 / 600 / 620 |
-| 3.5-low / mid / high  | 3.40 / 3.50 / 3.60 | 680 / 700 / 720 |
-| 4.0-low / mid / high  | 3.90 / 4.00 / 4.10 | 780 / 800 / 820 |
-| 4.5-low / mid / high  | 4.40 / 4.50 / 4.60 | 880 / 900 / 920 |
-| 5.0+ (no sub-band)    | 5.00               | 1000            |
+| 2.5-low / mid / high  | 2.40 / 2.50 / 2.60 | 960 / 1000 / 1040 |
+| 3.0-low / mid / high  | 2.90 / 3.00 / 3.10 | 1160 / 1200 / 1240 |
+| 3.5-low / mid / high  | 3.40 / 3.50 / 3.60 | 1360 / 1400 / 1440 |
+| 4.0-low / mid / high  | 3.90 / 4.00 / 4.10 | 1560 / 1600 / 1640 |
+| 4.5-low / mid / high  | 4.40 / 4.50 / 4.60 | 1760 / 1800 / 1840 |
+| 5.0+ (no sub-band)    | 5.00               | 2000            |
 
 Note: adjacent sub-bands don't tile — there's a 0.30-USTA gap between e.g. `2.5-high` (2.60) and `3.0-low` (2.90). That's intentional: the picker is a chooser of discrete plausible self-ratings, not a continuous slider. A player who feels "between 2.5 and 3.0" should round to whichever side feels closer; if they're genuinely uncertain, the quiz path is the right answer. K-decay closes the gap fast in either case.
 
@@ -144,9 +144,9 @@ This is a per-match constant-time operation. No need to replay history unless a 
 
 The rating is already the right signal for "same level" matchmaking. Recommendations:
 
-- **Filter by rating band**: show players within ±150 points (~0.75 levels) by default. Tunable by the user.
+- **Filter by rating band**: show players within ±300 points (~0.75 levels) by default. Tunable by the user.
 - **Show E(win)**: when browsing a potential opponent, display their rating plus "E ≈ 58%" so the user understands the matchup.
-- **Don't hide rating behind distance only**: if two players have a 500-point gap, proximity doesn't make the match good.
+- **Don't hide rating behind distance only**: if two players have a 1000-point gap, proximity doesn't make the match good.
 
 ### Doubles in Korta
 
@@ -181,7 +181,7 @@ Gradient Elo assumes starting ratings are approximately correct. A new player wh
 
 **Mitigation:**
 - **Provisional period**: first ~H matches, mark rating as provisional; consider not letting a provisional player *lower* an established player's rating (or dampen the established player's downside). This breaks zero-sum transiently, so flag it as a design tradeoff.
-- **Onboarding skill self-assessment**: ask good enough questions at signup (USTA level, years playing, recent competitive results) to place the rating within ±200 points (±1 level) on day one.
+- **Onboarding skill self-assessment**: ask good enough questions at signup (USTA level, years playing, recent competitive results) to place the rating within ±400 points (±1 level) on day one.
 
 ### 3. Small-community oscillation
 
@@ -258,7 +258,7 @@ In rough order of what to ship first:
 ### Phase 4 — Tuning & monitoring
 
 - Dashboard (internal) showing rating distribution, match volume, flag counts.
-- A/B the gradient span (200 vs 300 — i.e. pure UTR at a 1.0- vs 1.5-level gap) on a subset of new users; measure whether strong players play weaker ones more.
+- A/B the gradient span (400 vs 600 — i.e. pure UTR at a 1.0- vs 1.5-level gap) on a subset of new users; measure whether strong players play weaker ones more.
 - Consider inactivity K-bump once there's >3 months of data.
 
 ### Parameters to expose as config (not constants)
@@ -269,9 +269,9 @@ These should be environment/remote-config, not hard-coded:
 |----------------|---------|------------------------------------------------------|
 | `baseK`        | 32      | Global multiplier for rating volatility              |
 | `H`            | 10      | K half-life in matches                               |
-| `GRADIENT_SPAN`| 200     | `= ELO_PER_USTA`; pure UTR at a 1.0-level gap        |
-| `RATING_SPREAD`| 800     | The `/800` (`4 × ELO_PER_USTA`) in the expected-score formula |
-| `ELO_PER_USTA` | 200     | Internal Elo points per USTA level; drives the above |
+| `GRADIENT_SPAN`| 400     | `= ELO_PER_USTA`; pure UTR at a 1.0-level gap        |
+| `RATING_SPREAD`| 1600    | The `/1600` (`4 × ELO_PER_USTA`) in the expected-score formula |
+| `ELO_PER_USTA` | 400     | Internal Elo points per USTA level; drives the above |
 | `PROVISIONAL_N`| H       | Matches before "calibrating" badge disappears        |
 
 ---

@@ -16,14 +16,14 @@ Kills the cold-start blast radius. Today a new player enters with a single point
 
 **Change:**
 - Onboarding emits a **starting rating + uncertainty pair** `(R₀, σ₀)`, not a single number. Three lanes:
-  - **Verified import** (USTA / UTR / ATN screenshot OCR): `σ₀ = 60` Elo (~0.3 NTRP) → tight prior.
-  - **Self-pick NTRP integer**: `σ₀ = 150`.
-  - **"No clue" behavioral swipes** (rally length tolerance, shot pace, competitive vs social): `σ₀ = 200`, `R₀` inferred from swipe answers.
+  - **Verified import** (USTA / UTR / ATN screenshot OCR): `σ₀ = 120` Elo (~0.3 NTRP) → tight prior.
+  - **Self-pick NTRP integer**: `σ₀ = 300`.
+  - **"No clue" behavioral swipes** (rally length tolerance, shot pace, competitive vs social): `σ₀ = 400`, `R₀` inferred from swipe answers.
 - `σ` folds into `K_eff` via a confidence multiplier:
   ```
   K_eff(player) = baseK × min(1, σ_player / σ_anchor) / (1 + n / H)
   ```
-  with `σ_anchor = 100`. A "no clue" player gets `K_eff` ≈ 2× a verified import for the first ~H matches.
+  with `σ_anchor = 200`. A "no clue" player gets `K_eff` ≈ 2× a verified import for the first ~H matches.
 - Decay after each match: `σ ← max(σ_floor, σ × 0.92)`. After ~H matches `σ ≈ σ_floor` and the multiplier collapses to 1.
 - Zero-sum preserved: per-match `K_match` is still `min(K_eff)` across participants. Confidence only **widens** an individual's K, never narrows the cap.
 
@@ -84,9 +84,9 @@ Zero-sum preserved (both sides scale equally).
 - Aggregate per player: fraction of opponents who answered *"no, would not play again"* over the last 20 matches → `q ∈ [0, 1]`.
 - Trigger investigation when **both** are true:
   1. `q > 0.4` — most opponents flag a level mismatch.
-  2. Wins are disproportionately against opponents within ±200 Elo (±1 level) — i.e., crushing peers, not losing to betters.
+  2. Wins are disproportionately against opponents within ±400 Elo (±1 level) — i.e., crushing peers, not losing to betters.
 - **Action — do not silently penalize.** That's the *Cobra Effect* from §2.6 (people learn the pattern and game it). Instead:
-  - Bump that player's `σ` back to `150` → re-enter "calibrating." K doubles for the next ~H matches.
+  - Bump that player's `σ` back to `300` → re-enter "calibrating." K doubles for the next ~H matches.
   - Public-facing: the green **Match-verified** badge flips back to yellow **Self-reported**.
 - The action is mechanical and explainable: "Your last 20 opponents flagged level mismatches; recalibrating." No accusation, no leaderboard shaming — the math corrects itself.
 
@@ -100,7 +100,7 @@ Zero-sum preserved (both sides scale equally).
 
 **Change:**
 - Cap `w` at **0.75** instead of 1.0. A 1.3-level mismatch is no longer "pure UTR" — there's always a 25% NP floor protecting the favorite for winning.
-- Widen `GRADIENT_SPAN` from the current **200** (`= ELO_PER_USTA`, pure UTR at a 1.0-level gap) to **~300** (1.5 levels) on the internal scale. Smoother slope; close peer matches still move ratings, the cliff at the mismatch end is gentler.
+- Widen `GRADIENT_SPAN` from the current **400** (`= ELO_PER_USTA`, pure UTR at a 1.0-level gap) to **~600** (1.5 levels) on the internal scale. Smoother slope; close peer matches still move ratings, the cliff at the mismatch end is gentler.
 - A/B both constants per Phase 4 of the integration plan — but ship the cap first; the cap is the one that has direct UX consequences (whether strong players accept pickup matches with weaker ones).
 
 **Psychology:** Removes the *Cobra Effect* against the §2.7 pickup wedge — if the math punishes strong players for doing the social thing, they stop doing the social thing.
@@ -167,16 +167,16 @@ Pair this with the yellow `Self-reported` badge from §2.1 — same psychologica
 
 | Param | Suggested | Notes |
 |---|---|---|
-| `σ_anchor` | 100 | Confidence-multiplier denominator |
-| `σ_floor` | 60 | Minimum uncertainty after many matches |
+| `σ_anchor` | 200 | Confidence-multiplier denominator |
+| `σ_floor` | 120 | Minimum uncertainty after many matches |
 | `σ_decay` | 0.92 | Per-match uncertainty decay |
-| `σ_init_verified` | 60 | Verified import lane |
-| `σ_init_selfpick` | 150 | Self-pick NTRP integer |
-| `σ_init_noclue` | 200 | Behavioral-swipe lane |
-| `σ_bump_recalibration` | 150 | Sandbagger re-calibration trigger |
+| `σ_init_verified` | 120 | Verified import lane |
+| `σ_init_selfpick` | 300 | Self-pick NTRP integer |
+| `σ_init_noclue` | 400 | Behavioral-swipe lane |
+| `σ_bump_recalibration` | 300 | Sandbagger re-calibration trigger |
 | `w_evidence_*` | 1.0 / 0.85 / 0.7 / 0.5 | Match-evidence weights |
 | `w_gradient_cap` | 0.75 | New cap on `w` in the gradient blend |
-| `GRADIENT_SPAN` | 300 | Up from current 200 (1.0 → 1.5-level crossover) |
+| `GRADIENT_SPAN` | 600 | Up from current 400 (1.0 → 1.5-level crossover) |
 | `q_recalibration_threshold` | 0.4 | Fraction of "wouldn't play again" to trigger |
 | `d_diversity_window` | 20 | Match window for opponent-diversity count |
 | `d_diversity_target` | 10 | Distinct opponents for full K weight |
