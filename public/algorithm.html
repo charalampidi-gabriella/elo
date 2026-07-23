@@ -65,9 +65,9 @@
 </header>
 
 <h2><span class="n">0</span>Scale &amp; notation</h2>
-<p>Ratings live on an internal Elo scale where one NTRP/USTA level equals 200 points (the chess-Elo convention):</p>
-<div class="eq">\[ R_{\text{elo}} = 200 \cdot u_{\text{usta}} \qquad\Longleftrightarrow\qquad u_{\text{usta}} = R_{\text{elo}} / 200 \]</div>
-<p>So a full level gap is \(200\) Elo and the 800-divisor Elo curve makes a one-level gap ≈ 64% win probability. A match is played between <span class="sym">team A</span> and <span class="sym">team B</span> (one player each in singles, two in doubles). All quantities below are written from team A's perspective; team B's are obtained by swapping.</p>
+<p>Ratings live on an internal Elo scale where one NTRP/USTA level equals 400 points:</p>
+<div class="eq">\[ R_{\text{elo}} = 400 \cdot u_{\text{usta}} \qquad\Longleftrightarrow\qquad u_{\text{usta}} = R_{\text{elo}} / 400 \]</div>
+<p>So a full level gap is \(400\) Elo and the 1600-divisor Elo curve makes a one-level gap ≈ 64% win probability. A match is played between <span class="sym">team A</span> and <span class="sym">team B</span> (one player each in singles, two in doubles). All quantities below are written from team A's perspective; team B's are obtained by swapping.</p>
 
 <table>
   <tr><th>Symbol</th><th>Meaning</th></tr>
@@ -75,6 +75,8 @@
   <tr><td class="sym">\(R_A,\,R_B\)</td><td>team ratings — the mean of each team's members</td></tr>
   <tr><td class="sym">\(g_A,\,g_B\)</td><td>total games won by each team across all sets</td></tr>
   <tr><td class="sym">\(\sigma_A,\,\sigma_B\)</td><td>number of sets won by each team</td></tr>
+  <tr><td class="sym">\(\sigma^\ast_A,\,\sigma^\ast_B\)</td><td>sets won counting <em>completed</em> sets only — decides the result</td></tr>
+  <tr><td class="sym">\(\varepsilon\)</td><td>evidence weight — how much of a match was played (§5.1)</td></tr>
   <tr><td class="sym">\(E_A\)</td><td>expected score (win probability) of team A</td></tr>
   <tr><td class="sym">\(S_A\)</td><td>actual score of team A from the result</td></tr>
   <tr><td class="sym">\(K_i\)</td><td>effective update step for player \(i\)</td></tr>
@@ -86,7 +88,7 @@
 
 <h2><span class="n">2</span>Expected score</h2>
 <p>The standard logistic Elo curve on the team ratings:</p>
-<div class="eq">\[ E_A = \frac{1}{1 + 10^{\,(R_B - R_A)/800}}, \qquad E_B = 1 - E_A \]</div>
+<div class="eq">\[ E_A = \frac{1}{1 + 10^{\,(R_B - R_A)/1600}}, \qquad E_B = 1 - E_A \]</div>
 
 <h2><span class="n">3</span>Actual score — the gradient blend</h2>
 <p>The actual score \(S_A\) is the heart of the algorithm. It interpolates between two philosophies based on how far apart the teams are.</p>
@@ -95,17 +97,18 @@
 <p>The share of games won — pure margin, ignoring who "won":</p>
 <div class="eq">\[ \mu = \frac{g_A}{g_A + g_B} \in [0, 1] \]</div>
 
-<h3>3.2 Match-win indicator (sets)</h3>
-<p>Whether team A <em>won the match</em>, decided by sets won — not games:</p>
-<div class="eq">\[ \omega = \begin{cases} 1 & \sigma_A > \sigma_B \\[2pt] \tfrac{1}{2} & \sigma_A = \sigma_B \\[2pt] 0 & \sigma_A < \sigma_B \end{cases} \]</div>
-<div class="note">Using <strong>sets</strong> (not total games) here is deliberate: it preserves the “No-Punishment” promise that winning the match cannot, by itself, drag your score below \(\tfrac12\). The two only differ on pathological scorelines (e.g. winning \(7\text{-}6,\,0\text{-}6,\,7\text{-}6\) — two sets but fewer total games).</div>
+<h3>3.2 Match-win indicator (completed sets)</h3>
+<p>Whether team A <em>won the match</em>, decided by sets won — not games. Only <strong>completed</strong> sets are counted (§5.1): a set still in progress when play stopped is games played, not a set won. Let \(\sigma^\ast\) be the sets won among \(\{s : \text{completed}(s)\}\):</p>
+<div class="eq">\[ \omega = \begin{cases} 1 & \sigma^\ast_A > \sigma^\ast_B \\[2pt] \tfrac{1}{2} & \sigma^\ast_A = \sigma^\ast_B \\[2pt] 0 & \sigma^\ast_A < \sigma^\ast_B \end{cases} \]</div>
+<div class="note">Using <strong>sets</strong> (not total games) here is deliberate: it preserves the “No-Punishment” promise that winning the match cannot, by itself, drag your score below \(\tfrac12\). The two only differ on pathological scorelines (e.g. winning two sets while losing the game count).</div>
+<div class="note warn">The <strong>completed</strong> filter is what makes partial sets safe. Counting a set in progress as a set won breaks symmetrically in both directions: a player who wins \(6\text{-}3\) and then stops while trailing \(2\text{-}4\) reads as having <em>drawn</em> \((\omega = \tfrac12)\) and at \(0\text{-}4\) as having <em>lost</em> — despite winning the only real set — while a player who walks off \(3\text{-}1\) up in a decider is credited with <em>winning the match</em>. Measured on equal 4.0s: \(6\text{-}3,\,2\text{-}4\) moves from \(+0.011\) to \(+0.171\); \(6\text{-}4\,4\text{-}6\,3\text{-}1\) from \(+0.173\) to \(+0.013\). Evidence weighting cannot help here — \(\varepsilon = 1\) whenever <em>any</em> set completed, so these carry full weight. Fully completed matches are unaffected.</div>
 
 <h3>3.3 No-Punishment score</h3>
 <p>Half credit for the result, half for the margin:</p>
 <div class="eq">\[ S^{\text{NP}} = \tfrac{1}{2}\,\omega + \tfrac{1}{2}\,\mu \]</div>
 
 <h3>3.4 Gradient weight</h3>
-<p>How much to trust margin over result, as a function of the rating gap. With span \(\Delta = 200\) Elo (one level):</p>
+<p>How much to trust margin over result, as a function of the rating gap. With span \(\Delta = 400\) Elo (one level):</p>
 <div class="eq">\[ w = \operatorname{clamp}\!\left(\frac{|R_A - R_B|}{\Delta},\, 0,\, 1\right) \]</div>
 <p>Equal teams give \(w = 0\); a gap of one full level or more gives \(w = 1\).</p>
 
@@ -120,35 +123,49 @@
 <h2><span class="n">4</span>Rating update — non-zero, per player</h2>
 <p>The deviation of result from expectation is the <em>signal</em>:</p>
 <div class="eq">\[ \delta = S_A - E_A \]</div>
-<p>Each player moves by their <strong>own</strong> step \(K_i\), and a team's movement is split equally among its members:</p>
-<div class="eq">\[ R_i \;\leftarrow\; R_i + \frac{K_i\,\delta}{|A|}\quad (i \in A), \qquad R_j \;\leftarrow\; R_j - \frac{K_j\,\delta}{|B|}\quad (j \in B) \]</div>
+<p>Each player moves by their <strong>own</strong> step \(K_i\), scaled by how much of a match was actually played (the evidence weight \(\varepsilon\), §5.1), and a team's movement is split equally among its members:</p>
+<div class="eq">\[ R_i \;\leftarrow\; R_i + \frac{\varepsilon\,K_i\,\delta}{|A|}\quad (i \in A), \qquad R_j \;\leftarrow\; R_j - \frac{\varepsilon\,K_j\,\delta}{|B|}\quad (j \in B) \]</div>
 <div class="note warn">Because each player carries a different \(K_i\), the per-match changes do <strong>not</strong> sum to zero: \(\sum \Delta R \neq 0\). This is the <em>non-zero</em> design — newcomers and veterans converge at different speeds, and total rating in the pool drifts. (The score signal is still symmetric — see §6.)</div>
 
 <h2><span class="n">5</span>Effective step \(K_i\) — dynamic K with calibration</h2>
-<p>A player's step shrinks as they accumulate matches, so newcomers move fast and established players stabilise. Let \(m_i\) be player \(i\)'s total matches played (prior history plus matches so far), with base step \(K_0\) and half-life \(H\):</p>
+<p>A player's step shrinks as they accumulate experience, so newcomers move fast and established players stabilise. Let \(m_i\) be player \(i\)'s <em>banked evidence</em> — prior history plus \(\sum \varepsilon\) over the matches so far (§5.1), which equals the plain match count when every match is a finished one — with base step \(K_0\) and half-life \(H\):</p>
 <div class="eq">\[ \varphi_i = \max\!\left(0,\; 1 - \frac{m_i}{2H}\right) \qquad\text{(calibration fade)} \]</div>
 <div class="eq">\[ n_i = m_i - \tfrac{H}{2}\,\varphi_i \qquad\text{(calibrated effective experience)} \]</div>
-<div class="eq">\[ K_i = \frac{K_{\text{SCALE}}\,K_0}{1 + n_i / H}, \qquad K_{\text{SCALE}} = \frac{\text{ELO\_PER\_USTA}}{100} = 2 \]</div>
-<div class="note">\(K_{\text{SCALE}}\) rescales the step with the Elo scale (200 points per level), so the per-match movement measured in <em>USTA</em> terms is identical to the 100-per-level convention — the base step is \(K_{\text{SCALE}}K_0 = 64\) Elo \(= 0.32\) USTA.</div>
+<div class="eq">\[ K_i = \frac{K_{\text{SCALE}}\,K_0}{1 + n_i / H}, \qquad K_{\text{SCALE}} = \frac{\text{ELO\_PER\_USTA}}{100} = 4 \]</div>
+<div class="note">\(K_{\text{SCALE}}\) rescales the step with the Elo scale (400 points per level), so the per-match movement measured in <em>USTA</em> terms is identical to the 100-per-level convention — the base step is \(K_{\text{SCALE}}K_0 = 128\) Elo \(= 0.32\) USTA.</div>
 <p>The \(-\tfrac{H}{2}\varphi_i\) term is a <strong>calibration boost</strong>: a brand-new player \((m_i = 0)\) gets \(n_i = -\tfrac{H}{2}\), so</p>
-<div class="eq">\[ K_i\big|_{m_i = 0} = \frac{K_{\text{SCALE}}K_0}{1 - \tfrac{1}{2}} = 2K_{\text{SCALE}}K_0 = 128 \]</div>
+<div class="eq">\[ K_i\big|_{m_i = 0} = \frac{K_{\text{SCALE}}K_0}{1 - \tfrac{1}{2}} = 2K_{\text{SCALE}}K_0 = 256 \]</div>
 <p>— double the base step on their first match — easing back to the plain decay curve by \(m_i = 2H\) matches. This produces <em>bigger movement in the beginning</em> while a rating is still being established.</p>
+
+<h3>5.1 Evidence weight \(\varepsilon\)</h3>
+<p>Recreational players frequently go out, hit for a while and stop at \(4\text{-}2\). That is a <strong>legitimate result carrying less evidence</strong> — not a broken match — so it counts, in proportion to how much was played. Call a set <em>completed</em> when</p>
+<div class="eq">\[ \text{completed}(s) \;\equiv\; \max(s) \ge 6 \;\wedge\; |s_A - s_B| \ge 2 \]</div>
+<p>which admits \(6\text{-}0 \ldots 6\text{-}4\), \(7\text{-}5\), and every advantage-set score \((8\text{-}6,\ 12\text{-}10, \ldots)\), but not \(5\text{-}4\), \(4\text{-}2\), \(6\text{-}5\) or \(6\text{-}6\). There is deliberately <strong>no tiebreak clause</strong>: Korta plays advantage sets, so \(7\text{-}6\) is a set <em>abandoned</em> at \(7\text{-}6\), not a finished one — and \(7\text{-}5\) still qualifies through the two-game margin. Then</p>
+<div class="eq">\[ \varepsilon = \begin{cases} 1 & \exists\, s : \text{completed}(s) \\[4pt] \min\!\left(1,\; \dfrac{g_A + g_B}{G}\right) & \text{otherwise} \end{cases} \]</div>
+<div class="note"><strong>A completed set is a full match.</strong> One-setters are how rec tennis is actually played, so \(6\text{-}4\) carries exactly the same weight as \(6\text{-}4\,6\text{-}3\) — nobody is penalised for playing the shorter format. Only an <em>unfinished</em> session is discounted, against \(G\) games (default \(G = 10\), a \(6\text{-}4\) set). So \(4\text{-}2 \Rightarrow \varepsilon = 0.6\), \(3\text{-}1 \Rightarrow 0.4\), a \(1\text{-}0\) walk-off \(\Rightarrow 0.1\), a walkover with no games \(\Rightarrow 0\).</div>
+<p>Critically, \(\varepsilon\) scales <strong>both</strong> the rating step (§4) and the experience banked:</p>
+<div class="eq">\[ m_i \;\leftarrow\; m_i + \varepsilon \]</div>
+<div class="note warn">Both must use the same unit. If \(m_i\) counted <em>matches</em> while \(K_i\) was weighted by evidence, a player who only logs short sessions would accrue experience without accruing evidence and freeze early: 30 hitarounds of \(4\text{-}2\) would crush \(K_i\) to \(0.080\) NTRP on 180 games, where a full-match player at the same 180 games still holds \(0.204\). With both weighted, those 30 hitarounds bank \(m_i = 18\) and \(K_i = 0.116\) — mobile in proportion to what they have actually shown.</div>
 
 <h2><span class="n">6</span>Properties</h2>
 <ul>
   <li><strong>Symmetric signal.</strong> Since \(\mu_B = 1-\mu\), \(\omega_B = 1-\omega\), and \(w\) is shared, \(S_B = 1 - S_A\); with \(E_B = 1 - E_A\) this gives \(\delta_B = -\delta_A\). The result is fair even though the magnitudes of \(\Delta R\) differ.</li>
   <li><strong>Non-zero sum.</strong> \(\sum \Delta R = \delta\!\left(\frac{1}{|A|}\sum_{i\in A} K_i - \frac{1}{|B|}\sum_{j\in B} K_j\right)\), which is \(0\) only when both sides' mean \(K\) coincide.</li>
   <li><strong>“W” need not mean a gain.</strong> A win \((\omega = 1)\) raises \(S_A\), but in the lopsided regime \((w=1)\) the result drops out and a favorite can still finish with \(\delta < 0\) if \(\mu < E_A\).</li>
+  <li><strong>Evidence preserves symmetry.</strong> \(\varepsilon\) is a property of the <em>match</em>, not of a player, so both sides are scaled identically; \(\delta_B = -\delta_A\) still holds and §6's non-zero identity just picks up a factor \(\varepsilon\).</li>
+  <li><strong>Format neutrality.</strong> A player who only logs one-setters and one who only logs 2-setters, with identical results, converge to the same rating: measured gap after 20 matches is \(0.003\) NTRP.</li>
+  <li><strong>Partial sets cannot decide a match.</strong> \(\omega\) reads completed sets only, so an unfinished set influences the rating solely through \(\mu\). Stopping while ahead in a set is worth a few hundredths, not a match win, and a completed set already won cannot be erased by the games that followed it.</li>
+  <li><strong>Splitting has a small edge.</strong> Because \(\varepsilon\) caps at \(1\) per logged match, one afternoon logged as <em>two</em> one-setters instead of one 2-set match is worth \(\approx +0.14\) NTRP immediately and \(+0.10\) sustained. This is the accepted price of “a one-setter is a full match”; it is bounded, self-limiting as ratings converge, and can be closed at the product layer by merging same-pair-same-day logs.</li>
 </ul>
 
 <h2><span class="n">7</span>Worked examples</h2>
 
 <div class="example">
   <h4>A · Even match, normal scoreline</h4>
-  <p class="muted">Equal teams \(R_A = R_B = 1000\) (USTA 5.0). A wins \(6\text{-}3,\,6\text{-}4\).</p>
+  <p class="muted">Equal teams \(R_A = R_B = 2000\) (USTA 5.0). A wins \(6\text{-}3,\,6\text{-}4\).</p>
   <p class="res">\(g_A=12,\ g_B=7 \Rightarrow \mu = 0.632\). Sets \(2\text{-}0 \Rightarrow \omega = 1\). \(w=0\).<br>
   \(S^{\text{NP}} = 0.5(1) + 0.5(0.632) = 0.816\), \(S_A = 0.816\), \(E_A = 0.5\).<br>
-  \(\delta = +0.316\) → with base step \(K_i = K_{\text{SCALE}}K_0 = 64\): <span class="pos">\(\Delta R_A = +20.2\) Elo \(\approx +0.10\) USTA</span>.</p>
+  \(\delta = +0.316\) → with base step \(K_i = K_{\text{SCALE}}K_0 = 128\): <span class="pos">\(\Delta R_A = +40.4\) Elo \(\approx +0.10\) USTA</span>.</p>
 </div>
 
 <div class="example">
@@ -161,21 +178,39 @@
 
 <div class="example">
   <h4>C · Lopsided match — the result fades out</h4>
-  <p class="muted">\(R_A = 1000\) (5.0) vs \(R_B = 740\) (3.7); gap \(260\) Elo \(\Rightarrow w = 1\). A wins \(6\text{-}1,\,7\text{-}6\).</p>
+  <p class="muted">\(R_A = 2000\) (5.0) vs \(R_B = 1480\) (3.7); gap \(520\) Elo \(\Rightarrow w = 1\). A wins \(6\text{-}1,\,7\text{-}6\).</p>
   <p class="res">\(g_A=13,\ g_B=7 \Rightarrow \mu = 0.65\). \(S_A = \mu = 0.65\) (pure margin).<br>
-  \(E_A = \big(1 + 10^{-260/800}\big)^{-1} = 0.679\).<br>
+  \(E_A = \big(1 + 10^{-520/1600}\big)^{-1} = 0.679\).<br>
   \(\delta = 0.65 - 0.679 = -0.029\) → <span class="neg">a slight loss despite the win</span> — the favorite was outplayed relative to expectation.</p>
+</div>
+
+<div class="example">
+  <h4>D · The rec case — they hit for a bit and stopped at 4-2</h4>
+  <p class="muted">A newcomer \(R_A = 1600\) (4.0, \(m=0\)) vs a veteran \(R_B = 1400\) (3.5, \(m=30\)). They played six games and went home: \(4\text{-}2\).</p>
+  <p class="res">\(\mu = 4/6 = 0.667\), \(\omega = 1\), gap \(200 \Rightarrow w = 0.5\).<br>
+  \(S^{\text{NP}} = 0.833\), \(S_A = 0.5(0.833) + 0.5(0.667) = 0.750\), \(E_A = 0.571 \Rightarrow \delta = +0.179\).<br>
+  No completed set, so \(\varepsilon = 6/10 = 0.6\): <span class="pos">\(\Delta R_A = +0.069\) USTA</span>, \(\Delta R_B = -0.009\), and each banks \(0.60\) of a match.</p>
+  <p class="res"><span class="muted">Without the weight this same \(4\text{-}2\) would move the newcomer <span class="pos">\(+0.114\)</span> — <em>more</em> than a full \(6\text{-}4\,6\text{-}4\) \((+0.082)\), because \(\mu\) is higher over a tiny sample and nothing discounts it. That inversion is what \(\varepsilon\) removes.</span></p>
+</div>
+
+<div class="example">
+  <h4>E · Won a set, then stopped mid-way through the next</h4>
+  <p class="muted">Equal 4.0s. A wins \(6\text{-}3\); they start a second set and stop at \(2\text{-}4\).</p>
+  <p class="res">Completed sets: one, won by A \(\Rightarrow \sigma^\ast = 1\text{-}0,\ \omega = 1\). The \(2\text{-}4\) still counts, through \(\mu = 8/15 = 0.533\).<br>
+  \(S_A = 0.5(1) + 0.5(0.533) = 0.767\), \(E_A = 0.5 \Rightarrow \delta = +0.267\), \(\varepsilon = 1\) (a set completed) → <span class="pos">\(\Delta R_A = +0.171\)</span>.<br>
+  <span class="muted">Counting the unfinished \(2\text{-}4\) as a set won by B would give \(\sigma = 1\text{-}1\), \(\omega = \tfrac12\) and just <span class="pos">\(+0.011\)</span> — a set win erased by four loose games. At \(0\text{-}4\) it would go <span class="neg">negative</span>.</span></p>
 </div>
 
 <h2><span class="n">8</span>Constants</h2>
 <table>
   <tr><th>Symbol</th><th>Name</th><th>Value</th></tr>
   <tr><td class="sym">\(K_0\)</td><td>base step (APP_BASE_K)</td><td>32</td></tr>
-  <tr><td class="sym">\(K_{\text{SCALE}}\)</td><td>step scale factor (ELO_PER_USTA / 100)</td><td>2</td></tr>
+  <tr><td class="sym">\(K_{\text{SCALE}}\)</td><td>step scale factor (ELO_PER_USTA / 100)</td><td>4</td></tr>
   <tr><td class="sym">\(H\)</td><td>K half-life, in matches (APP_H)</td><td>10</td></tr>
-  <tr><td class="sym">\(\Delta\)</td><td>gradient span (GRADIENT_SPAN)</td><td>200 Elo (1 level)</td></tr>
-  <tr><td class="sym">—</td><td>Elo per USTA level (ELO_PER_USTA)</td><td>200</td></tr>
-  <tr><td class="sym">—</td><td>Elo divisor (expected score)</td><td>800</td></tr>
+  <tr><td class="sym">\(\Delta\)</td><td>gradient span (GRADIENT_SPAN)</td><td>400 Elo (1 level)</td></tr>
+  <tr><td class="sym">\(G\)</td><td>games per set — denominator for unfinished sessions (GAMES_PER_SET)</td><td>10</td></tr>
+  <tr><td class="sym">—</td><td>Elo per USTA level (ELO_PER_USTA)</td><td>400</td></tr>
+  <tr><td class="sym">—</td><td>Elo divisor (expected score)</td><td>1600</td></tr>
 </table>
 
 <h2><span class="n">A</span>Appendix — match generation (not part of rating)</h2>
@@ -185,11 +220,13 @@
   <li><strong>Doubles:</strong> a foursome spanning \(\le 1.0\) level (\(200\) Elo) total, split into balanced teams (weakest + strongest vs the middle two).</li>
   <li><strong>Both:</strong> each match is independently singles or doubles (50/50); a single player accrues both into one rating.</li>
   <li>Outcomes are drawn from a steeper “true skill” curve (divisor \(60 = 0.3\times\)ELO_PER_USTA) so a one-level edge wins ≈ 98% of the time, with scorelines biased toward the favorite's dominance.</li>
+  <li><strong>Match length:</strong> generated matches are 2-set, one-set, a stopped-early session (4–8 games, winner capped at 5 so it never reads as a completed set), or a rec mix of all three — so the effect of \(\varepsilon\) on a whole population is visible.</li>
 </ul>
 
 <footer>
-  Korta rating algorithm — generated specification. Source of truth: <code>app/combined/page.tsx</code>
-  (functions <code>sGradient</code>, <code>expectedScore</code>, <code>effExp</code>, <code>effK</code>, <code>replay</code>).
+  Korta rating algorithm — generated specification. Source of truth: <code>app/lib/rating.ts</code>
+  (functions <code>sGradient</code>, <code>expectedScore</code>, <code>effExp</code>, <code>effK</code>, <code>matchEvidence</code>, <code>replay</code>),
+  shared by the combined workbench (<code>app/page.tsx</code>) and the single-match page (<code>app/match/page.tsx</code>).
 </footer>
 
 </div>
