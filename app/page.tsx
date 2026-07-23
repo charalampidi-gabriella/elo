@@ -6,166 +6,15 @@ import { useMemo, useState } from "react";
 // One match log replayed with the non-zero rule: each player moves by their OWN
 // K_eff, so a match's deltas don't cancel (Σ ≠ 0) — newbies and veterans converge at
 // their own pace. Supports singles (1v1) and doubles (2v2, team delta split equally).
+// The rating math itself lives in app/lib/rating.ts and is shared with /match.
 
-const MONO = "var(--font-mono), monospace";
-
-// Internal Elo scale: Elo = USTA × ELO_PER_USTA. The win-prob divisor and gradient
-// span are derived from it so a scale change preserves calibration (see KORTA_INTEGRATION.md).
-const ELO_PER_USTA = 200;
-const toElo = (u: number) => u * ELO_PER_USTA;
-const toUsta = (e: number) => Math.round(e) / ELO_PER_USTA;
-
-// Internal expectation used by BOTH rating algorithms (the standard Elo curve).
-// 4×EPU divisor ⇒ a 2-level USTA gap ≈ 76% win prob.
-function expectedScore(ra: number, rb: number) {
-  return 1 / (1 + Math.pow(10, (rb - ra) / (4 * ELO_PER_USTA)));
-}
-
-// Steeper "real-world" win probability used ONLY to generate match outcomes.
-// 0.3×EPU → a half-level gap (½·EPU Elo) ≈ 98% win, a full level ≈ ~100%.
-const GEN_DIV = 0.3 * ELO_PER_USTA;
-function trueWinProb(ra: number, rb: number) {
-  return 1 / (1 + Math.pow(10, (rb - ra) / GEN_DIV));
-}
-
-const GRADIENT_SPAN = ELO_PER_USTA; // 1.0-level gap → pure UTR: a full level up must win decisively or lose points
-function gradientWeight(ra: number, rb: number) {
-  return Math.min(Math.max(Math.abs(ra - rb) / GRADIENT_SPAN, 0), 1);
-}
-function sGradient(sets: SetScore[], ra: number, rb: number) {
-  const g = totalGames(sets);
-  const total = g.a + g.b;
-  if (total === 0) return 0.5;
-  const utrS = g.a / total;                          // margin (UTR-style) — always games
-  const s = setsWon(sets);
-  const win = s.a > s.b ? 1 : s.a < s.b ? 0 : 0.5;   // NP "win" — the MATCH result (sets won)
-  const np = 0.5 * win + 0.5 * utrS;
-  const w = gradientWeight(ra, rb);                  // win term fades to 0 as the gap → 1 level
-  return (1 - w) * np + w * utrS;
-}
-
-const APP_BASE_K = 32;
-const APP_H = 10; // K half-life in matches — step halves by 10 matches; also the trustworthy/veteran threshold
-// K is in Elo units; scale it with the Elo scale so per-match USTA movement is unchanged.
-const K_SCALE = ELO_PER_USTA / 100; // 100 = the scale the K slider (10–40) was calibrated on
-const effK = (baseK: number, n: number, H: number) => K_SCALE * baseK / (1 + n / H);
-
-// Every player is "sure" (proof-based signup) but gets a CALIBRATION head-start: a
-// newcomer moves faster than the plain K-decay would allow, and the boost fades with
-// experience — gone by ~2H matches, once real match evidence has accumulated.
-// This is the old confidence boost flipped in sign: −H/2 effective experience at the
-// very start (≈2× K), easing to 0 by 2H matches.
-function effExp(p: { exp?: number } | undefined, n: number, H: number) {
-  const matches = (p?.exp ?? 0) + n;
-  const fade = Math.max(0, 1 - matches / (2 * H));
-  const calib = (H / 2) * fade; // bigger movement in the beginning
-  return matches - calib;
-}
-
-type SetScore = { a: number; b: number };
-type Player = { id: string; name: string; usta: number; exp?: number };
-// Teams are arrays: 1 id each = singles, 2 ids each = doubles. The replay treats both
-// uniformly — a team's rating is its members' average, and the team delta is split equally.
-type Match = { id: string; teamA: string[]; teamB: string[]; sets: SetScore[] };
-type Format = "singles" | "doubles" | "both";
-
-const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / (xs.length || 1);
-
-function totalGames(sets: SetScore[]) {
-  return sets.reduce((acc, s) => ({ a: acc.a + s.a, b: acc.b + s.b }), { a: 0, b: 0 });
-}
-// Sets won by each side — drives the NP "win" term so winning the MATCH is what counts.
-function setsWon(sets: SetScore[]) {
-  return sets.reduce((acc, s) => ({
-    a: acc.a + (s.a > s.b ? 1 : 0),
-    b: acc.b + (s.b > s.a ? 1 : 0),
-  }), { a: 0, b: 0 });
-}
-const scoreLabel = (sets: SetScore[]) => sets.map(s => `${s.a}-${s.b}`).join(", ");
-function ustaLabel(usta: number) {
-  // NTRP number is the centre of its sub-band (X.X-mid = X.X exactly).
-  const base = Math.round(usta * 2) / 2;
-  const delta = usta - base;
-  if (delta < -1 / 12) return `${base.toFixed(1)}-low`;
-  if (delta > 1 / 12) return `${base.toFixed(1)}-high`;
-  return `${base.toFixed(1)}`;
-}
-
-// ─── Non-zero replay over the match log ─────────────────────────────────────────
-// Each player moves by their OWN K_eff, so a match's deltas don't cancel (Σ≠0):
-// newbies and veterans converge at their own pace. Within a team the delta is split
-// equally between partners, so singles is just the team-size-1 case.
-type ReplayOut = { elo: Record<string, number>; n: Record<string, number>; timeline: Record<string, number[]> };
-
-function replay(players: Player[], matches: Match[], baseK: number, H: number): ReplayOut {
-  const elo: Record<string, number> = {};
-  const n: Record<string, number> = {};
-  const timeline: Record<string, number[]> = {};
-  const pmap = new Map(players.map(p => [p.id, p]));
-  players.forEach(p => { elo[p.id] = toElo(p.usta); n[p.id] = 0; timeline[p.id] = [elo[p.id]]; });
-
-  const kOf = (id: string) => effK(baseK, effExp(pmap.get(id), n[id] ?? 0, H), H);
-
-  matches.forEach(m => {
-    const ra = avg(m.teamA.map(id => elo[id] ?? 0));
-    const rb = avg(m.teamB.map(id => elo[id] ?? 0));
-    const sa = sGradient(m.sets, ra, rb);
-    const ea = expectedScore(ra, rb);
-    const signal = sa - ea; // >0 ⇒ team A over-performed
-    m.teamA.forEach(id => { elo[id] += kOf(id) * signal / m.teamA.length; });
-    m.teamB.forEach(id => { elo[id] -= kOf(id) * signal / m.teamB.length; });
-    [...m.teamA, ...m.teamB].forEach(id => { n[id]++; });
-    players.forEach(p => timeline[p.id].push(elo[p.id]));
-  });
-
-  return { elo, n, timeline };
-}
-
-// ─── Biased match generation ────────────────────────────────────────────────────
-function biasedSet(aWonSet: boolean, dominance: number): SetScore {
-  const mean = (1 - dominance) * 4.5;
-  let lg = Math.round(mean + (Math.random() - 0.5) * 3);
-  lg = Math.min(5, Math.max(0, lg));
-  let wg = lg === 5 ? 7 : 6;
-  if (Math.random() < 0.07) { wg = 7; lg = 6; }
-  return aWonSet ? { a: wg, b: lg } : { a: lg, b: wg };
-}
-function biasedMatchSets(ra: number, rb: number): SetScore[] {
-  const pA = trueWinProb(ra, rb);
-  const aWins = Math.random() < pA;
-  const favoriteWon = (pA >= 0.5) === aWins;
-  const gap = Math.abs(pA - 0.5) * 2;
-  const dominance = favoriteWon
-    ? Math.min(1, gap * (0.7 + Math.random() * 0.5))
-    : Math.random() * 0.25;
-  const threeSet = Math.random() < 0.05 + 0.45 * (1 - dominance);
-  if (threeSet) {
-    const dropFirst = Math.random() < 0.5;
-    return dropFirst
-      ? [biasedSet(!aWins, dominance), biasedSet(aWins, dominance), biasedSet(aWins, dominance)]
-      : [biasedSet(aWins, dominance), biasedSet(!aWins, dominance), biasedSet(aWins, dominance)];
-  }
-  return [biasedSet(aWins, dominance), biasedSet(aWins, dominance)];
-}
-
-// ─── UI ─────────────────────────────────────────────────────────────────────────
-const PLAYER_COLORS = [
-  "#CCFF00", "#00d4ff", "#ff6ec7", "#ffaa00", "#9d7bff", "#7bff9d", "#ff7b7b",
-  "#7bffff", "#ffd47b", "#c77bff", "#ff8800", "#66e0a3", "#e066a3", "#a3a3ff",
-  "#ffd166", "#06d6a0", "#ef476f", "#118ab2", "#f78c6b", "#c0c0c0",
-];
-
-function SectionCard({ title, children, right }: { title: string; children: React.ReactNode; right?: React.ReactNode }) {
-  return (
-    <div className="rounded-lg p-4" style={{ background: "#111", border: "1px solid #1e1e1e" }}>
-      <div className="flex items-center justify-between mb-3">
-        <p className="text-[9px] tracking-[0.18em] uppercase" style={{ color: "#444", fontFamily: MONO }}>{title}</p>
-        {right}
-      </div>
-      {children}
-    </div>
-  );
-}
+import {
+  ELO_PER_USTA, toElo, toUsta, APP_BASE_K, APP_H, GAMES_PER_SET,
+  avg, totalGames, expectedScore, biasedMatchSets, replay, ustaLabel, scoreLabel,
+  matchEvidence, winTerm,
+  type Player, type Match, type Format, type MatchLength,
+} from "./lib/rating";
+import { MONO, PLAYER_COLORS, SectionCard, PageNav, EvidenceControls } from "./lib/ui";
 
 function ConvergenceChart({ players, timeline, accent }: {
   players: Player[]; timeline: Record<string, number[]>; accent: string;
@@ -212,7 +61,8 @@ function ConvergenceChart({ players, timeline, accent }: {
 }
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
-const INIT: Player[] = Array.from({ length: 20 }, (_, i) => {
+// Roster seeds alternate newbie (exp 0) / veteran so dynamic K has something to show.
+const makePlayer = (i: number): Player => {
   const veteran = i % 2 === 1;
   return {
     id: `m${i + 1}`,
@@ -220,7 +70,9 @@ const INIT: Player[] = Array.from({ length: 20 }, (_, i) => {
     usta: 2.5 + (i % 6) * 0.5,
     exp: veteran ? 20 + (i % 4) * 8 : 0,
   };
-});
+};
+
+const INIT: Player[] = Array.from({ length: 20 }, (_, i) => makePlayer(i));
 
 export default function CombinedPage() {
   const baseK = APP_BASE_K, H = APP_H;
@@ -229,11 +81,21 @@ export default function CombinedPage() {
   const [genCount, setGenCount] = useState(60);
   const [format, setFormat] = useState<Format>("singles");
   const [trackedId, setTrackedId] = useState<string>(INIT[0].id);
+  const [length, setLength] = useState<MatchLength>("full");
+  const [weighted, setWeighted] = useState(true);
+  const [gamesPerSet, setGamesPerSet] = useState(GAMES_PER_SET);
 
   const locked = matches.length > 0;
   const minPlayers = format === "singles" ? 2 : 4;
+  const opts = useMemo(() => ({ weightByEvidence: weighted, gamesPerSet }), [weighted, gamesPerSet]);
 
-  const nz = useMemo(() => replay(players, matches, baseK, H), [players, matches, baseK, H]);
+  const nz = useMemo(() => replay(players, matches, baseK, H, opts), [players, matches, baseK, H, opts]);
+
+  // How much of the logged tennis was actually finished — the population-level version
+  // of the evidence weight.
+  const avgEvidence = matches.length
+    ? matches.reduce((s, m) => s + matchEvidence(m.sets, gamesPerSet), 0) / matches.length
+    : 1;
 
   const startTotal = useMemo(() => players.reduce((s, p) => s + toElo(p.usta), 0), [players]);
   const nzDrift = (Object.values(nz.elo).reduce((a, b) => a + b, 0) - startTotal) / ELO_PER_USTA;
@@ -292,7 +154,7 @@ export default function CombinedPage() {
       const { teamA, teamB } = kind === "doubles" && players.length >= 4 ? makeDoubles() : makeSingles();
       const ra = avg(teamA.map(id => est[id]));
       const rb = avg(teamB.map(id => est[id]));
-      const sets = biasedMatchSets(ra, rb);
+      const sets = biasedMatchSets(ra, rb, length);
       newM.push({ id: crypto.randomUUID(), teamA, teamB, sets });
       const t = totalGames(sets);
       const sa = t.a > t.b ? 1 : t.a < t.b ? 0 : 0.5;
@@ -306,6 +168,17 @@ export default function CombinedPage() {
 
   const updatePlayer = (id: string, patch: Partial<Player>) =>
     setPlayers(prev => prev.map(p => p.id === id ? { ...p, ...patch } : p));
+
+  // Grow/shrink the roster. Only available before any match is logged, so the
+  // replay never references a player that no longer exists.
+  function resizeRoster(n: number) {
+    const size = Math.max(2, Math.min(40, Math.round(n)));
+    const next = size <= players.length
+      ? players.slice(0, size)
+      : [...players, ...Array.from({ length: size - players.length }, (_, k) => makePlayer(players.length + k))];
+    setPlayers(next);
+    if (!next.some(p => p.id === trackedId)) setTrackedId(next[0].id);
+  }
 
   // Standings sorted by non-zero rating.
   const rows = [...players]
@@ -333,10 +206,12 @@ export default function CombinedPage() {
       const opp = inA ? m.teamB : m.teamA;
       const withRating = (ids: string[]) => ids.map(pid => ({ name: nameOf(pid), rating: ratingAt(pid, j) }));
       // Score and result oriented to the TRACKED player (their games first). Win follows
-      // sets won — the match result — matching the NP "win" term in the algorithm.
-      const sw = setsWon(m.sets);
+      // the algorithm's own win term, so the W/L badge can never disagree with the delta
+      // (an unfinished set leaves the match undecided rather than counting as a set won).
+      const omega = winTerm(m.sets);
       const score = m.sets.map(s => `${inA ? s.a : s.b}-${inA ? s.b : s.a}`).join(", ");
-      const won = inA ? sw.a > sw.b : sw.b > sw.a;
+      const won = inA ? omega > 0.5 : omega < 0.5;
+      const drawn = omega === 0.5;
       return [{
         no: j + 1,
         doubles: m.teamA.length > 1,
@@ -344,6 +219,7 @@ export default function CombinedPage() {
         opp: withRating(opp),
         score,
         won,
+        drawn,
         before: toUsta(beforeElo),
         after: toUsta(afterElo),
         delta: (afterElo - beforeElo) / ELO_PER_USTA,
@@ -364,6 +240,7 @@ export default function CombinedPage() {
           non-zero · singles + doubles
         </span>
         <div className="ml-auto flex items-center gap-3">
+          <PageNav current="/" />
           <span className="text-xs px-2 py-1 rounded tabular-nums" style={{ color: "#666", background: "#111", border: "1px solid #1e1e1e", fontFamily: MONO }}>K {baseK}</span>
           <span className="text-xs px-2 py-1 rounded tabular-nums" style={{ color: "#666", background: "#111", border: "1px solid #1e1e1e", fontFamily: MONO }}>H {H}</span>
         </div>
@@ -397,6 +274,23 @@ export default function CombinedPage() {
               })}
             </div>
           }>
+            <div className="flex gap-1 mb-2">
+              {([["full", "2 sets"], ["set", "1 set"], ["rec", "stopped early"], ["mix", "rec mix"]] as [MatchLength, string][]).map(([l, txt]) => {
+                const active = length === l;
+                return (
+                  <button key={l} onClick={() => setLength(l)}
+                    className="flex-1 rounded px-1 py-0.5 text-[8px] tracking-[0.05em] uppercase"
+                    style={{
+                      fontFamily: MONO,
+                      background: active ? "#0d2a14" : "#0d0d0d",
+                      color: active ? "#66e0a3" : "#444",
+                      border: `1px solid ${active ? "#1d5c33" : "#1e1e1e"}`,
+                    }}>
+                    {txt}
+                  </button>
+                );
+              })}
+            </div>
             <div className="flex items-center gap-2">
               <button onClick={generateRandom} className="flex-1 py-2 rounded text-[11px] font-semibold"
                 style={{ fontFamily: MONO, background: "#00d4ff", color: "#000" }}>
@@ -413,7 +307,18 @@ export default function CombinedPage() {
                 clear all {matches.length} matches
               </button>
             )}
-            <div className="rounded p-2 text-center mt-3" style={{ background: "#0a0a0a", border: "1px solid #2a1f10" }}>
+            <div className="mt-3">
+              <EvidenceControls on={weighted} setOn={setWeighted} gamesPerSet={gamesPerSet} setGamesPerSet={setGamesPerSet} />
+            </div>
+            {matches.length > 0 && (
+              <div className="rounded p-2 text-center mt-2" style={{ background: "#0a0a0a", border: "1px solid #1a1a1a" }}>
+                <div className="text-[8px]" style={{ color: "#444", fontFamily: MONO }}>avg evidence per match</div>
+                <div className="text-sm tabular-nums" style={{ color: avgEvidence >= 1 ? "#66e0a3" : "#ffaa00", fontFamily: MONO }}>
+                  {(avgEvidence * 100).toFixed(0)}%
+                </div>
+              </div>
+            )}
+            <div className="rounded p-2 text-center mt-2" style={{ background: "#0a0a0a", border: "1px solid #2a1f10" }}>
               <div className="text-[8px]" style={{ color: "#444", fontFamily: MONO }}>Σ drift (non-zero)</div>
               <div className="text-sm tabular-nums" style={{ color: Math.abs(nzDrift) < 0.01 ? "#555" : "#ff8800", fontFamily: MONO }}>
                 {nzDrift >= 0 ? "+" : ""}{nzDrift.toFixed(2)}
@@ -424,8 +329,16 @@ export default function CombinedPage() {
             </p>
           </SectionCard>
 
-          <SectionCard title={`Players (${players.length})`} right={locked && (
+          <SectionCard title={`Players (${players.length})`} right={locked ? (
             <span className="text-[9px] px-2 py-0.5 rounded" style={{ color: "#555", background: "#1a1a1a", border: "1px solid #222", fontFamily: MONO }}>locked</span>
+          ) : (
+            <label className="flex items-center gap-1 text-[9px] tracking-[0.1em] uppercase" style={{ color: "#444", fontFamily: MONO }}>
+              roster
+              <input type="number" value={players.length} min={2} max={40} step={1}
+                onChange={e => resizeRoster(Number(e.target.value))}
+                className="rounded px-1 py-0.5 text-[10px] text-center outline-none"
+                style={{ width: 40, background: "#0d0d0d", border: "1px solid #1e1e1e", color: "#00d4ff", fontFamily: MONO }} />
+            </label>
           )}>
             <div className="space-y-2 max-h-[28rem] overflow-y-auto">
               {players.map(p => (
@@ -485,8 +398,7 @@ export default function CombinedPage() {
                   const labelA = m.teamA.map(nameOf).join(" / ");
                   const labelB = m.teamB.map(nameOf).join(" / ");
                   const isDoubles = m.teamA.length > 1;
-                  const sw = setsWon(m.sets);
-                  const aWon = sw.a > sw.b;
+                  const aWon = winTerm(m.sets) > 0.5;
                   return (
                     <div key={m.id} className="flex items-center gap-2 py-0.5 text-[10px]" style={{ fontFamily: MONO, borderBottom: "1px solid #121212" }}>
                       <span className="tabular-nums text-[8px] w-6 text-right shrink-0" style={{ color: "#2e2e2e" }}>{matches.length - i}</span>
@@ -559,8 +471,8 @@ export default function CombinedPage() {
                             ))}</span>
                           )}
                         </span>
-                        <span className="text-center text-[9px] font-bold" style={{ color: r.won ? "#66e0a3" : "#ff7b7b" }}>{r.won ? "W" : "L"}</span>
-                        <span className="text-right tabular-nums" style={{ color: r.won ? "#9a9a9a" : "#7a5a5a" }}>{r.score}</span>
+                        <span className="text-center text-[9px] font-bold" style={{ color: r.drawn ? "#888" : r.won ? "#66e0a3" : "#ff7b7b" }}>{r.drawn ? "–" : r.won ? "W" : "L"}</span>
+                        <span className="text-right tabular-nums" style={{ color: r.drawn ? "#6a6a6a" : r.won ? "#9a9a9a" : "#7a5a5a" }}>{r.score}</span>
                         <span className="text-right tabular-nums" style={{ color: "#ff8800" }}>{r.after.toFixed(2)}</span>
                         <span className="text-right tabular-nums" style={{ color: Math.abs(r.delta) < 0.005 ? "#444" : r.delta > 0 ? "#66e0a3" : "#ff7b7b" }}>
                           {r.delta >= 0 ? "+" : ""}{r.delta.toFixed(2)}
